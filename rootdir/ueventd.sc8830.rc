@@ -1,0 +1,10 @@
+#
+# Copyright (C) 2026 The LineageOS Project
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+# /dev/dri, /dev/snd, /dev/input, binder and rtc are in the stock ueventd.rc
+
+/dev/ion                  0666   system     system
+/dev/sprd_vsp             0660   system     mediacodec
+/dev/iio:device*          0660   system     system

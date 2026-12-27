@@ -1,0 +1,17 @@
+#
+# Copyright (C) 2026 The LineageOS Project
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+# Only in builds with SC7727S_BOOTLOG=true
+
+on post-fs-data
+    mkdir /data/bootlog 0750 root shell
+    start bootlog
+
+service bootlog /system/bin/sh /vendor/bin/bootlog.sh
+    user root
+    group root shell log
+    disabled
+    oneshot
+    seclabel u:r:su:s0
