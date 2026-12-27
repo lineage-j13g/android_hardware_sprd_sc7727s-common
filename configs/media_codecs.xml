@@ -7,6 +7,18 @@
     "le" is the short list of video codecs for phones with little memory
 -->
 <MediaCodecs>
+    <Decoders>
+        <!-- libstagefrighthw.  Only as good as what was tried: 720p. -->
+        <MediaCodec name="OMX.sprd.h264.decoder" type="video/avc">
+            <Limit name="size" min="16x16" max="1280x1280" />
+            <Limit name="alignment" value="2x2" />
+            <Limit name="block-size" value="16x16" />
+            <Limit name="block-count" range="1-3600" />
+            <Limit name="blocks-per-second" range="1-108000" />
+            <Limit name="bitrate" range="1-14000000" />
+            <Limit name="concurrent-instances" max="1" />
+        </MediaCodec>
+    </Decoders>
     <Include href="media_codecs_google_audio.xml" />
     <Include href="media_codecs_google_video_le.xml" />
 </MediaCodecs>

@@ -1,0 +1,19 @@
+// Copyright (C) 2026 The LineageOS Project
+//
+// SPDX-License-Identifier: Apache-2.0
+
+cc_binary {
+    name: "macaddr.sc8830",
+    vendor: true,
+    srcs: ["macaddr.cpp"],
+    cflags: [
+        "-DLOG_TAG=\"macaddr\"",
+        "-Wall",
+        "-Werror",
+        "-Wextra",
+    ],
+    shared_libs: [
+        "libbase",
+        "liblog",
+    ],
+}

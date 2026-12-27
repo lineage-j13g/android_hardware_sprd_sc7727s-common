@@ -1,0 +1,35 @@
+// Copyright (C) 2026 The LineageOS Project
+//
+// SPDX-License-Identifier: Apache-2.0
+
+// Android's media service loads this library by its name
+cc_library_shared {
+    name: "libstagefrighthw",
+    vendor: true,
+    srcs: [
+        "AvcDecoder.cpp",
+        "DmaBuffer.cpp",
+        "Plugin.cpp",
+    ],
+    cflags: [
+        "-DLOG_TAG=\"sprd-omx\"",
+        "-Wall",
+        "-Werror",
+        "-Wextra",
+        "-Wno-unused-parameter",
+    ],
+    include_dirs: [
+        "frameworks/av/media/libstagefright/include",
+        "frameworks/native/include/media/openmax",
+    ],
+    shared_libs: [
+        "libcutils",
+        "libdl",
+        "libion",
+        "liblog",
+        "libstagefright_foundation",
+        "libstagefright_omx",
+        "libutils",
+    ],
+    compile_multilib: "32",
+}
