@@ -1,0 +1,8 @@
+Origin:  https://android.googlesource.com/platform/external/libdrm, tag android-11.0.0_r46
+Commit:  9d5089ee87931edcf5ba01949e0a11cf1a52b471 (libdrm 2.4.99)
+Licence: MIT
+
+Ours:
+* Android.bp: words that Android 9's build does not know
+* xf86drmMode.h: includes stdint.h and stdbool.h itself
+* left out: the libraries for other GPUs, tests, manual pages

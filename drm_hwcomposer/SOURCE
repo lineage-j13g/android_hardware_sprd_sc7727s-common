@@ -1,0 +1,10 @@
+Origin:  https://github.com/maurossi/drm_hwcomposer, branch blueprint_pie-x86_y22_w05
+Commit:  2646861161bf8a279cf8a707b0218728fc60fe8b
+Licence: Apache 2.0
+
+Ours:
+* Android.bp, tests/Android.bp: paths, because this is not external/drm_hwcomposer
+* bufferinfo/legacy/BufferInfoLibdrm.cpp: takes gralloc.sc8830, NV21 for video, alpha kept for
+  RGBA_8888, no XYUV8888 (Android 9 does not know that format)
+* compositor/DrmKmsPlan.cpp: works with planes whose order is fixed
+* left out: .ci, .clang-format, build_deploy.sh, presubmit.sh

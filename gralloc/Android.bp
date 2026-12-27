@@ -1,0 +1,23 @@
+// Copyright (C) 2026 The LineageOS Project
+//
+// SPDX-License-Identifier: Apache-2.0
+
+cc_library_shared {
+    name: "gralloc.sc8830",
+    relative_install_path: "hw",
+    vendor: true,
+    srcs: ["gralloc.cpp"],
+    cflags: [
+        "-DLOG_TAG=\"gralloc.sc8830\"",
+        "-Wall",
+        "-Werror",
+        "-Wextra",
+    ],
+    header_libs: ["libhardware_headers"],
+    shared_libs: [
+        "libcutils",
+        "libdrm",
+        "libion",
+        "liblog",
+    ],
+}
