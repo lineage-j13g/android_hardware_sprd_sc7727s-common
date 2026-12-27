@@ -1,0 +1,360 @@
+/*
+ * Copyright (C) 2026 The LineageOS Project
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+/*
+ * Uses the hardware the way Android does, without Java:
+ *
+ *   haltest screen           colours, one layer over another, a YUV layer
+ *   haltest images           gives the GPU a buffer of each format
+ *   haltest sound [out]      a tone of 440 Hz, 2 seconds
+ *   haltest record           2 seconds from the microphone, prints the level
+ *   haltest sensors          both sensors for 3 seconds
+ *   haltest light            brightness up and down
+ *   haltest vibrator         300 ms
+ *   haltest codecs           starts and stops the H.264 decoder
+ *   haltest permissions      stands in for Java's permission service, which
+ *                            sound asks, on a system without Java
+ */
+
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+
+#include <vector>
+
+#define EGL_EGLEXT_PROTOTYPES
+#include <EGL/egl.h>
+#include <EGL/eglext.h>
+#include <android/hardware/light/2.0/ILight.h>
+#include <android/hardware/sensors/1.0/ISensors.h>
+#include <android/hardware/vibrator/1.0/IVibrator.h>
+#include <binder/IPCThreadState.h>
+#include <binder/IPermissionController.h>
+#include <binder/IServiceManager.h>
+#include <binder/ProcessState.h>
+#include <gui/ISurfaceComposer.h>
+#include <gui/Surface.h>
+#include <gui/SurfaceComposerClient.h>
+#include <media/AudioRecord.h>
+#include <media/AudioSystem.h>
+#include <media/AudioTrack.h>
+#include <media/ICrypto.h>
+#include <media/MediaCodecBuffer.h>
+#include <media/stagefright/MediaCodec.h>
+#include <media/stagefright/foundation/ALooper.h>
+#include <media/stagefright/foundation/AMessage.h>
+#include <system/window.h>
+#include <ui/DisplayInfo.h>
+
+using namespace android;
+using hardware::hidl_vec;
+using hardware::Return;
+
+namespace {
+
+int result(const char* what, bool ok) {
+    printf("%s %s\n", ok ? "PASS" : "FAIL", what);
+    fflush(stdout);
+    return !ok;
+}
+
+/* ---- screen ---- */
+
+struct Layer {
+    sp<SurfaceControl> control;
+    sp<Surface> surface;
+};
+
+bool create(const sp<SurfaceComposerClient>& client, const char* name, int w, int h, int format,
+            int z, Layer* layer) {
+    layer->control = client->createSurface(String8(name), w, h, format, 0);
+    if (layer->control == nullptr || !layer->control->isValid()) return false;
+    layer->surface = layer->control->getSurface();
+    SurfaceComposerClient::Transaction t;
+    t.setLayer(layer->control, z).show(layer->control).apply();
+    return true;
+}
+
+bool fill(Layer* layer, uint32_t colour) {
+    ANativeWindow_Buffer buffer;
+
+    if (layer->surface->lock(&buffer, nullptr) != OK) return false;
+    for (int y = 0; y < buffer.height; y++) {
+        uint32_t* line = (uint32_t*)buffer.bits + y * buffer.stride;
+        for (int x = 0; x < buffer.width; x++) line[x] = colour;
+    }
+    return layer->surface->unlockAndPost() == OK;
+}
+
+/* video layers are filled through the buffer itself */
+bool fillYuv(Layer* layer, int w, int h, uint8_t y, uint8_t u, uint8_t v) {
+    ANativeWindow* window = layer->surface.get();
+    ANativeWindowBuffer* raw;
+    int fence;
+
+    if (native_window_api_connect(window, NATIVE_WINDOW_API_CPU) ||
+        native_window_set_buffers_dimensions(window, w, h) ||
+        native_window_set_buffers_format(window, HAL_PIXEL_FORMAT_YCrCb_420_SP) ||
+        native_window_set_scaling_mode(window, NATIVE_WINDOW_SCALING_MODE_SCALE_TO_WINDOW) ||
+        native_window_set_usage(window, GRALLOC_USAGE_SW_WRITE_OFTEN | GRALLOC_USAGE_HW_COMPOSER))
+        return false;
+    if (window->dequeueBuffer(window, &raw, &fence)) return false;
+    if (fence >= 0) close(fence);
+    sp<GraphicBuffer> buffer = GraphicBuffer::from(raw);
+    android_ycbcr planes;
+    if (buffer->lockYCbCr(GRALLOC_USAGE_SW_WRITE_OFTEN, &planes) != OK) return false;
+    for (int i = 0; i < h; i++) memset((uint8_t*)planes.y + i * planes.ystride, y, w);
+    for (int i = 0; i < h / 2; i++)
+        for (int j = 0; j < w / 2; j++) {
+            size_t at = i * planes.cstride + j * planes.chroma_step;
+            ((uint8_t*)planes.cb)[at] = u;
+            ((uint8_t*)planes.cr)[at] = v;
+        }
+    buffer->unlock();
+    return window->queueBuffer(window, raw, -1) == 0;
+}
+
+int testScreen() {
+    sp<SurfaceComposerClient> client = new SurfaceComposerClient;
+    sp<IBinder> display(SurfaceComposerClient::getBuiltInDisplay(
+            ISurfaceComposer::eDisplayIdMain));
+    DisplayInfo info;
+    Layer back, front, video;
+    int bad = 0;
+
+    if (client->initCheck() != OK || SurfaceComposerClient::getDisplayInfo(display, &info) != OK)
+        return result("connect to SurfaceFlinger", false);
+    printf("screen %ux%u %.1f Hz\n", info.w, info.h, info.fps);
+    /* Android puts a video below the app, whose window has a hole there */
+    bad += result("video layer",
+                  create(client, "video", info.w, info.h, PIXEL_FORMAT_RGBX_8888, 0x7ffffff0,
+                         &video) &&
+                          fillYuv(&video, info.w, info.h, 41, 240, 110));
+    printf("blue, a video of the size of the screen\n");
+    sleep(3);
+    bad += result("window with holes over it",
+                  create(client, "front", info.w, info.h, PIXEL_FORMAT_RGBA_8888, 0x7ffffff1,
+                         &front) &&
+                          fill(&front, 0x80008000));
+    printf("a darker blue with green\n");
+    sleep(3);
+    bad += result("one full screen layer over all",
+                  create(client, "back", info.w, info.h, PIXEL_FORMAT_RGBX_8888, 0x7ffffff2,
+                         &back) &&
+                          fill(&back, 0xff0000ff));
+    SurfaceComposerClient::Transaction().hide(front.control).hide(video.control).apply();
+    printf("red\n");
+    sleep(3);
+    return bad;
+}
+
+/* What the GPU can use as a texture: windows, and videos it has to scale.
+ * Mesa 21.1 has no YCrCb_420_SP, which only the display takes. */
+int testImages() {
+    static const struct {
+        const char* name;
+        int format;
+        int usage;
+    } kFormats[] = {
+            {"RGBA_8888", HAL_PIXEL_FORMAT_RGBA_8888, GRALLOC_USAGE_HW_RENDER},
+            {"RGBX_8888", HAL_PIXEL_FORMAT_RGBX_8888, GRALLOC_USAGE_HW_RENDER},
+            {"RGB_565", HAL_PIXEL_FORMAT_RGB_565, GRALLOC_USAGE_HW_RENDER},
+            {"YV12", HAL_PIXEL_FORMAT_YV12, 0},
+            {"YCbCr_420_888", HAL_PIXEL_FORMAT_YCbCr_420_888, 0},
+    };
+    EGLDisplay display = eglGetDisplay(EGL_DEFAULT_DISPLAY);
+    int bad = 0;
+
+    if (!eglInitialize(display, nullptr, nullptr)) return result("start EGL", false);
+    for (const auto& f : kFormats) {
+        sp<GraphicBuffer> buffer = new GraphicBuffer(
+                640, 360, f.format, 1,
+                f.usage | GRALLOC_USAGE_HW_TEXTURE | GRALLOC_USAGE_SW_WRITE_OFTEN);
+        EGLint keep[] = {EGL_IMAGE_PRESERVED_KHR, EGL_TRUE, EGL_NONE};
+        EGLImageKHR image = EGL_NO_IMAGE_KHR;
+        if (buffer->initCheck() == OK)
+            image = eglCreateImageKHR(display, EGL_NO_CONTEXT, EGL_NATIVE_BUFFER_ANDROID,
+                                      (EGLClientBuffer)buffer->getNativeBuffer(), keep);
+        bad += result(f.name, image != EGL_NO_IMAGE_KHR);
+        if (image != EGL_NO_IMAGE_KHR) eglDestroyImageKHR(display, image);
+    }
+    return bad;
+}
+
+/* ---- sound ---- */
+
+constexpr int kRate = 48000;
+
+int testSound(int device) {
+    std::vector<int16_t> tone(kRate * 2 * 2);
+    for (size_t i = 0; i < tone.size() / 2; i++)
+        tone[i * 2] = tone[i * 2 + 1] = (int16_t)(12000 * sin(2 * M_PI * 440 * i / kRate));
+
+    sp<AudioTrack> track = new AudioTrack(AUDIO_STREAM_MUSIC, kRate, AUDIO_FORMAT_PCM_16_BIT,
+                                          AUDIO_CHANNEL_OUT_STEREO, 0);
+    if (track->initCheck() != OK) return result("open an output", false);
+    AudioSystem::initStreamVolume(AUDIO_STREAM_MUSIC, 0, 15);
+    AudioSystem::setStreamVolumeIndex(AUDIO_STREAM_MUSIC, 15, AUDIO_DEVICE_OUT_DEFAULT);
+    if (device)
+        AudioSystem::setDeviceConnectionState((audio_devices_t)device,
+                                              AUDIO_POLICY_DEVICE_STATE_AVAILABLE, "", "test");
+    track->start();
+    ssize_t size = tone.size() * sizeof(tone[0]);
+    ssize_t done = track->write(tone.data(), size);
+    track->stop();
+    sleep(1);
+    printf("underruns %u, routed to %#x\n", track->getUnderrunFrames(),
+           AudioSystem::getDevicesForStream(AUDIO_STREAM_MUSIC));
+    if (device)
+        AudioSystem::setDeviceConnectionState((audio_devices_t)device,
+                                              AUDIO_POLICY_DEVICE_STATE_UNAVAILABLE, "", "test");
+    return result("play a tone", done == size);
+}
+
+int testRecord() {
+    std::vector<int16_t> samples(kRate * 2);
+    sp<AudioRecord> record = new AudioRecord(AUDIO_SOURCE_MIC, kRate, AUDIO_FORMAT_PCM_16_BIT,
+                                             AUDIO_CHANNEL_IN_MONO, String16("haltest"));
+    if (record->initCheck() != OK || record->start() != OK) return result("open an input", false);
+    ssize_t size = samples.size() * sizeof(samples[0]);
+    ssize_t done = record->read(samples.data(), size);
+    record->stop();
+    double sum = 0;
+    for (int16_t s : samples) sum += (double)s * s;
+    printf("level %.0f of 32767\n", sqrt(sum / samples.size()));
+    return result("record", done == size);
+}
+
+/* ---- the small ones ---- */
+
+int testSensors() {
+    using namespace hardware::sensors::V1_0;
+    sp<ISensors> hal = ISensors::getService();
+    std::vector<int32_t> handles;
+    int bad = 0;
+
+    if (hal == nullptr) return result("find the sensors' HAL", false);
+    hal->getSensorsList([&](const auto& list) {
+        for (const auto& s : list) {
+            printf("%d: %s, %s\n", s.sensorHandle, s.name.c_str(), s.vendor.c_str());
+            handles.push_back(s.sensorHandle);
+        }
+    });
+    bad += result("list", !handles.empty());
+    for (int32_t h : handles) {
+        bad += result("switch on", hal->batch(h, 50000000, 0) == Result::OK &&
+                                           hal->activate(h, true) == Result::OK);
+    }
+    std::vector<int> count(16);
+    int64_t start = systemTime();
+    while (systemTime() - start < 3000000000LL)
+        hal->poll(16, [&](Result, const auto& events, const auto&) {
+            for (const auto& e : events) {
+                if (e.sensorType == SensorType::META_DATA) continue;
+                if (count[e.sensorHandle & 15]++ % 20 == 0)
+                    printf("%d: %.2f %.2f %.2f\n", e.sensorHandle, e.u.vec3.x, e.u.vec3.y,
+                           e.u.vec3.z);
+            }
+        });
+    for (int32_t h : handles) {
+        hal->activate(h, false);
+        printf("%d: %d values in 3 s\n", h, count[h & 15]);
+        bad += result("values", count[h & 15] > 0);
+    }
+    return bad;
+}
+
+int testLight() {
+    using namespace hardware::light::V2_0;
+    sp<ILight> hal = ILight::getService();
+    int bad = 0;
+
+    if (hal == nullptr) return result("find the light's HAL", false);
+    for (uint32_t level : {255, 10, 0, 160}) {
+        LightState state = {};
+        state.color = 0xff000000 | level * 0x010101;
+        bool ok = hal->setLight(Type::BACKLIGHT, state) == Status::SUCCESS;
+        int shown = -1;
+        FILE* f = fopen("/sys/class/backlight/panel/brightness", "r");
+        if (f) {
+            if (fscanf(f, "%d", &shown) != 1) shown = -1;
+            fclose(f);
+        }
+        printf("asked for %u, kernel has %d\n", level, shown);
+        bad += result("brightness", ok);
+        usleep(700000);
+    }
+    return bad;
+}
+
+int testVibrator() {
+    using namespace hardware::vibrator::V1_0;
+    sp<IVibrator> hal = IVibrator::getService();
+    if (hal == nullptr) return result("find the vibrator's HAL", false);
+    bool ok = hal->on(300) == Status::OK;
+    sleep(1);
+    return result("vibrate", ok);
+}
+
+int testCodecs() {
+    sp<ALooper> looper = new ALooper;
+    looper->start();
+    sp<MediaCodec> codec = MediaCodec::CreateByComponentName(looper, "OMX.sprd.h264.decoder");
+    if (codec == nullptr) return result("open the decoder", false);
+    int bad = result("open the decoder", true);
+    sp<AMessage> format = new AMessage;
+    format->setString("mime", "video/avc");
+    format->setInt32("width", 1280);
+    format->setInt32("height", 720);
+    bad += result("set 1280x720", codec->configure(format, nullptr, nullptr, 0) == OK);
+    bad += result("start", codec->start() == OK);
+    Vector<sp<MediaCodecBuffer>> buffers;
+    codec->getInputBuffers(&buffers);
+    printf("%zu input buffers\n", buffers.size());
+    bad += result("stop", codec->stop() == OK);
+    codec->release();
+    return bad;
+}
+
+struct AllowAll : public BnPermissionController {
+    bool checkPermission(const String16&, int32_t, int32_t) override { return true; }
+    int32_t noteOp(const String16&, int32_t, const String16&) override { return 0; }
+    void getPackagesForUid(const uid_t, Vector<String16>& packages) override {
+        packages.push(String16("haltest"));
+    }
+    bool isRuntimePermission(const String16&) override { return false; }
+    int getPackageUid(const String16&, int) override { return 0; }
+};
+
+int standIn() {
+    if (defaultServiceManager()->checkService(String16("permission")) != nullptr)
+        return result("Java is there already", false);
+    defaultServiceManager()->addService(String16("permission"), new AllowAll);
+    if (defaultServiceManager()->checkService(String16("activity")) == nullptr)
+        defaultServiceManager()->addService(String16("activity"), new BBinder);
+    IPCThreadState::self()->joinThreadPool();
+    return 0;
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    std::string what = argc > 1 ? argv[1] : "";
+
+    ProcessState::self()->startThreadPool();
+    if (what == "screen") return testScreen();
+    if (what == "images") return testImages();
+    if (what == "sound") return testSound(argc > 2 ? strtol(argv[2], nullptr, 0) : 0);
+    if (what == "record") return testRecord();
+    if (what == "sensors") return testSensors();
+    if (what == "light") return testLight();
+    if (what == "vibrator") return testVibrator();
+    if (what == "codecs") return testCodecs();
+    if (what == "permissions") return standIn();
+    fprintf(stderr, "screen, images, sound, record, sensors, light, vibrator or codecs\n");
+    return 2;
+}
