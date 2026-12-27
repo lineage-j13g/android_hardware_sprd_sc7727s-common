@@ -33,8 +33,8 @@ $(INSTALLED_BOOTIMAGE_TARGET): $(MKBOOTIMG) $(INTERNAL_BOOTIMAGE_FILES) $(INSTAL
 	$(hide) $(call assert-max-image-size,$@,$(BOARD_BOOTIMAGE_PARTITION_SIZE))
 
 # Only the zip tool needs this one.  It is not flashed, see recovery.fstab.
-$(INSTALLED_RECOVERYIMAGE_TARGET): $(MKBOOTIMG) $(recovery_kernel) $(INSTALLED_DTIMAGE_TARGET) $(SC7727S_RAMDISK_RECOVERY) $(RECOVERY_RESOURCE_ZIP)
+$(INSTALLED_RECOVERYIMAGE_TARGET): $(MKBOOTIMG) $(recovery_kernel) $(INSTALLED_DTIMAGE_TARGET) $(SC7727S_RAMDISK_RECOVERY)
 	$(call pretty,"Target recovery image: $@")
-	$(hide) $(MKBOOTIMG) $(subst --ramdisk $(recovery_ramdisk),--ramdisk $(SC7727S_RAMDISK_RECOVERY),$(INTERNAL_RECOVERYIMAGE_ARGS)) $(INTERNAL_MKBOOTIMG_VERSION_ARGS) $(BOARD_MKBOOTIMG_ARGS) --output $@
+	$(hide) $(MKBOOTIMG) $(subst --ramdisk $(recovery_ramdisk),--ramdisk $(SC7727S_RAMDISK_RECOVERY),$(INTERNAL_RECOVERYIMAGE_ARGS)) $(INTERNAL_MKBOOTIMG_VERSION_ARGS) $(BOARD_MKBOOTIMG_ARGS) --output $@ --id > $(RECOVERYIMAGE_ID_FILE)
 	$(hide) echo -n "SEANDROIDENFORCE" >> $@
 	$(hide) $(call assert-max-image-size,$@,$(BOARD_RECOVERYIMAGE_PARTITION_SIZE))

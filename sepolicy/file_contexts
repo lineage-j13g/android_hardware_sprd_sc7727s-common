@@ -15,5 +15,8 @@
 
 # Devices
 /dev/dri(/.*)?						u:object_r:gpu_device:s0
-/dev/iio:device[0-9]+					u:object_r:sensors_device:s0
 /dev/sprd_vsp						u:object_r:video_device:s0
+
+# Programs that Android has under another name
+/(vendor|system/vendor)/bin/hw/android\.hardware\.light@2\.0-service\.sc8830	u:object_r:hal_light_default_exec:s0
+/(vendor|system/vendor)/bin/hw/android\.hardware\.bluetooth@1\.0-service\.btlinux	u:object_r:hal_bluetooth_default_exec:s0

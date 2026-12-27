@@ -41,6 +41,12 @@ BOARD_KERNEL_SEPARATED_DT := true
 BOARD_CUSTOM_BOOTIMG := true
 BOARD_CUSTOM_BOOTIMG_MK := $(SC7727S_COMMON)/bootimg/bootimg.mk
 
+# Graphics: Mesa with Lima for the Mali-400.  The screen is another device,
+# reached by the composer alone.
+BOARD_GPU_DRIVERS := lima
+USE_OPENGL_RENDERER := true
+TARGET_USES_HWC2 := true
+
 # File systems
 TARGET_USERIMAGES_USE_EXT4 := true
 TARGET_USERIMAGES_USE_F2FS := true
@@ -49,6 +55,15 @@ BOARD_FLASH_BLOCK_SIZE := 131072
 
 # HALs
 DEVICE_MANIFEST_FILE += $(SC7727S_COMMON)/manifest.xml
+
+# Wi-Fi.  BOARD_WLAN_DEVICE stays unset: its values stand for vendor drivers,
+# and this one is the kernel's own.
+WPA_SUPPLICANT_VERSION := VER_0_8_X
+BOARD_WPA_SUPPLICANT_DRIVER := NL80211
+BOARD_HOSTAPD_DRIVER := NL80211
+
+# Bluetooth
+BOARD_HAVE_BLUETOOTH := true
 
 # Sound settings in XML
 USE_XML_AUDIO_POLICY_CONF := 1
