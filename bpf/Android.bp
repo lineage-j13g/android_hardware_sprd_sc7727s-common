@@ -1,0 +1,17 @@
+// Copyright (C) 2026 The LineageOS Project
+//
+// SPDX-License-Identifier: Apache-2.0
+
+// init.sc8830.rc puts this in the place of Android's bpf_kern.o
+bpf {
+    name: "sc8830_bpf_kern.o",
+    srcs: ["sc8830_bpf_kern.c"],
+    cflags: [
+        "-Wall",
+        "-Werror",
+    ],
+    include_dirs: [
+        "system/netd/bpfloader",
+        "system/netd/libbpf/include",
+    ],
+}
