@@ -21,8 +21,11 @@ namespace {
 
 constexpr int kFirstMs = 4000;      /* the sensor is switched on and set up */
 constexpr int kNextMs = 1500;       /* it is slow in the dark */
-constexpr int kSteadyMin = 3;       /* pictures */
-constexpr int kSteadyMax = 12;
+constexpr int kSteadyMax = 15;      /* pictures */
+
+/* include/soc/sprd/sprd-camera.h of the kernel */
+constexpr uint32_t kFocusWindowId = V4L2_CID_USER_BASE + 0x1f00;
+constexpr uint32_t kLowLightId = V4L2_CID_USER_BASE + 0x1f01;
 
 int xioctl(int fd, unsigned long request, void* arg) {
     return TEMP_FAILURE_RETRY(ioctl(fd, request, arg));
@@ -59,7 +62,7 @@ bool captureHasInput(int input) {
 
 bool Capture::start(const Mode& mode, bool still) {
     if (running() && mMode == mode) return true;
-    stop();
+    halt();
 
     const char* what = "no camera interface";
     v4l2_format format = {};
@@ -67,7 +70,7 @@ bool Capture::start(const Mode& mode, bool still) {
     int type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
     int input = mInput;
 
-    mFd = openInterface();
+    if (mFd < 0) mFd = openInterface();
     if (mFd < 0) goto fail;
     what = "sensor";
     if (xioctl(mFd, VIDIOC_S_INPUT, &input)) goto fail;
@@ -109,8 +112,10 @@ bool Capture::start(const Mode& mode, bool still) {
     what = "start";
     if (xioctl(mFd, VIDIOC_STREAMON, &type)) goto fail;
     mMode = mode;
+    mStill = still;
+    mStreaming = true;
     mSeen = 0;
-    mSteady = false;
+    unsettle();
     return true;
 
 fail:
@@ -119,7 +124,7 @@ fail:
     return false;
 }
 
-void Capture::stop() {
+void Capture::halt() {
     if (mFd < 0) return;
     int type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
     v4l2_requestbuffers request = {};
@@ -130,8 +135,68 @@ void Capture::stop() {
     request.type = type;
     request.memory = V4L2_MEMORY_MMAP;
     xioctl(mFd, VIDIOC_REQBUFS, &request);
-    close(mFd);
+    mStreaming = false;
+}
+
+/* The last one who closes the camera interface switches the sensor off */
+void Capture::stop() {
+    halt();
+    if (mFd >= 0) close(mFd);
     mFd = -1;
+}
+
+bool Capture::set(Order what, int value) {
+    v4l2_control c = {};
+
+    switch (what) {
+        case kFocusStart:
+            c.id = V4L2_CID_AUTO_FOCUS_START;
+            break;
+        case kFocusStop:
+            c.id = V4L2_CID_AUTO_FOCUS_STOP;
+            break;
+        case kFocusNear:
+            c.id = V4L2_CID_AUTO_FOCUS_RANGE;
+            value = value ? V4L2_AUTO_FOCUS_RANGE_MACRO : V4L2_AUTO_FOCUS_RANGE_NORMAL;
+            break;
+        default:
+            return false;
+    }
+    c.value = value;
+    if (!xioctl(mFd, VIDIOC_S_CTRL, &c)) return true;
+    if (errno != EBUSY) ALOGE("input %d, order %d: %s", mInput, what, strerror(errno));
+    return false;
+}
+
+int Capture::get(Order what) {
+    v4l2_control c = {};
+
+    c.id = what == kDark ? kLowLightId : V4L2_CID_AUTO_FOCUS_STATUS;
+    return xioctl(mFd, VIDIOC_G_CTRL, &c) ? 0 : c.value;
+}
+
+int Capture::focusStatus() {
+    int status = get(kFocusStart);
+
+    if (status & V4L2_AUTO_FOCUS_STATUS_REACHED) return 1;
+    return status & V4L2_AUTO_FOCUS_STATUS_FAILED ? -1 : 0;
+}
+
+bool Capture::setFocusWindow(const int (&window)[4]) {
+    __u16 values[4];
+    v4l2_ext_control c = {};
+    v4l2_ext_controls all = {};
+
+    for (int i = 0; i < 4; i++) values[i] = window[i];
+    c.id = kFocusWindowId;
+    c.size = sizeof(values);
+    c.p_u16 = values;
+    all.which = V4L2_CTRL_WHICH_CUR_VAL;
+    all.count = 1;
+    all.controls = &c;
+    if (!xioctl(mFd, VIDIOC_S_EXT_CTRLS, &all)) return true;
+    ALOGE("input %d, focus window: %s", mInput, strerror(errno));
+    return false;
 }
 
 bool Capture::dequeue(Picture* out, int timeoutMs) {
@@ -179,18 +244,28 @@ bool Capture::take(Picture* out, bool steady) {
         give(*out);
         *out = newer;
     }
-    if (!steady || mSteady) return true;
+    /* a large mode keeps the exposure it has started with */
+    if (!steady || (mStill && mSteady)) return true;
 
-    int last = brightness(*out);
-    while (mSeen < kSteadyMax) {
+    for (int tries = 0; !settled(*out) && tries < kSteadyMax; tries++) {
         give(*out);
         if (!dequeue(out, kNextMs)) return false;
-        int now = brightness(*out);
-        if (mSeen >= kSteadyMin && abs(now - last) <= 2) break;
-        last = now;
     }
     mSteady = true;
     return true;
+}
+
+void Capture::unsettle(int pictures) {
+    mSettleFrom = mSeen + pictures;
+    mBrightness = -1;
+    mSteady = false;
+}
+
+bool Capture::settled(const Picture& picture) {
+    int last = mBrightness;
+
+    mBrightness = brightness(picture);
+    return mSeen >= mSettleFrom && last >= 0 && abs(mBrightness - last) <= 2;
 }
 
 void Capture::give(const Picture& picture) {

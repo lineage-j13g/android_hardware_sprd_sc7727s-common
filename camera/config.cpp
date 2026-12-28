@@ -6,8 +6,8 @@
 
 /*
  * The sensors contain their own image processor, which looks after exposure
- * and white balance and takes no orders yet.  So nearly everything here says
- * "automatic" or "not available".
+ * and white balance and takes no orders yet.  So nearly everything but focus
+ * and light says "automatic" or "not available" here.
  */
 
 #include "config.h"
@@ -20,12 +20,17 @@
 #include <log/log.h>
 #include <system/graphics.h>
 
+#include "light.h"
+
 namespace {
 
 /* The sensors choose their pace by the light, 8 to 17 pictures per second were
  * seen.  Android 9 passes over sizes that promise less than 20. */
 constexpr int kFps = 30, kSlowFps = 7;
 constexpr int kVideoFps = 15;       /* what the media profiles ask for */
+
+/* 1/m, estimates: the sensor does not tell where its lens is */
+constexpr float kNearest = 10, kHyperfocal = 0.3;
 
 constexpr int kSmall[][2] = {{640, 480}, {352, 288}, {320, 240}, {176, 144}};
 constexpr int kBig[][2] = {{2048, 1536}, {1600, 1200}, {1280, 960}, {1024, 768}};
@@ -72,6 +77,8 @@ bool readConfig(int input, Config* c) {
     c->front = !strcmp(side, "front");
     Mode& s = c->still;
     if (sscanf(value + used, ",%dx%d", &s.width, &s.height) != 2) s = p;
+    c->focus = strstr(value + used, ",focus");
+    c->light = strstr(value + used, ",light") && lightExists();
     return true;
 }
 
@@ -112,9 +119,19 @@ void fillStatic(const Config& c, CameraMetadata* m) {
 
     putByte(m, ANDROID_CONTROL_AE_AVAILABLE_ANTIBANDING_MODES,
             ANDROID_CONTROL_AE_ANTIBANDING_MODE_AUTO);
-    putByte(m, ANDROID_CONTROL_AE_AVAILABLE_MODES, ANDROID_CONTROL_AE_MODE_ON);
+    const uint8_t lights[] = {ANDROID_CONTROL_AE_MODE_ON, ANDROID_CONTROL_AE_MODE_ON_AUTO_FLASH,
+                              ANDROID_CONTROL_AE_MODE_ON_ALWAYS_FLASH};
+    if (c.light)
+        put(m, ANDROID_CONTROL_AE_AVAILABLE_MODES, lights);
+    else
+        putByte(m, ANDROID_CONTROL_AE_AVAILABLE_MODES, ANDROID_CONTROL_AE_MODE_ON);
     putByte(m, ANDROID_CONTROL_AWB_AVAILABLE_MODES, ANDROID_CONTROL_AWB_MODE_AUTO);
-    putByte(m, ANDROID_CONTROL_AF_AVAILABLE_MODES, ANDROID_CONTROL_AF_MODE_OFF);
+    const uint8_t lens[] = {ANDROID_CONTROL_AF_MODE_OFF, ANDROID_CONTROL_AF_MODE_AUTO,
+                            ANDROID_CONTROL_AF_MODE_MACRO};
+    if (c.focus)
+        put(m, ANDROID_CONTROL_AF_AVAILABLE_MODES, lens);
+    else
+        putByte(m, ANDROID_CONTROL_AF_AVAILABLE_MODES, ANDROID_CONTROL_AF_MODE_OFF);
     putByte(m, ANDROID_CONTROL_AVAILABLE_EFFECTS, ANDROID_CONTROL_EFFECT_MODE_OFF);
     putByte(m, ANDROID_CONTROL_AVAILABLE_SCENE_MODES, ANDROID_CONTROL_SCENE_MODE_DISABLED);
     putByte(m, ANDROID_CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES,
@@ -123,7 +140,7 @@ void fillStatic(const Config& c, CameraMetadata* m) {
     put(m, ANDROID_CONTROL_AVAILABLE_MODES, modes);
     putByte(m, ANDROID_CONTROL_AE_LOCK_AVAILABLE, ANDROID_CONTROL_AE_LOCK_AVAILABLE_FALSE);
     putByte(m, ANDROID_CONTROL_AWB_LOCK_AVAILABLE, ANDROID_CONTROL_AWB_LOCK_AVAILABLE_FALSE);
-    const int32_t regions[] = {0, 0, 0}, compensation[] = {0, 0};
+    const int32_t regions[] = {0, 0, c.focus}, compensation[] = {0, 0};
     put(m, ANDROID_CONTROL_MAX_REGIONS, regions);
     put(m, ANDROID_CONTROL_AE_COMPENSATION_RANGE, compensation);
     const camera_metadata_rational_t step[] = {{0, 1}};
@@ -133,7 +150,8 @@ void fillStatic(const Config& c, CameraMetadata* m) {
     put(m, ANDROID_CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES, rates);
 
     putByte(m, ANDROID_EDGE_AVAILABLE_EDGE_MODES, ANDROID_EDGE_MODE_OFF);
-    putByte(m, ANDROID_FLASH_INFO_AVAILABLE, ANDROID_FLASH_INFO_AVAILABLE_FALSE);
+    putByte(m, ANDROID_FLASH_INFO_AVAILABLE, c.light ? ANDROID_FLASH_INFO_AVAILABLE_TRUE
+                                                     : ANDROID_FLASH_INFO_AVAILABLE_FALSE);
     putByte(m, ANDROID_HOT_PIXEL_AVAILABLE_HOT_PIXEL_MODES, ANDROID_HOT_PIXEL_MODE_OFF);
     putByte(m, ANDROID_NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES,
             ANDROID_NOISE_REDUCTION_MODE_OFF);
@@ -152,8 +170,8 @@ void fillStatic(const Config& c, CameraMetadata* m) {
 
     putByte(m, ANDROID_LENS_FACING, c.front ? ANDROID_LENS_FACING_FRONT : ANDROID_LENS_FACING_BACK);
     putFloat(m, ANDROID_LENS_INFO_AVAILABLE_FOCAL_LENGTHS, c.focal);
-    putFloat(m, ANDROID_LENS_INFO_MINIMUM_FOCUS_DISTANCE, 0);   /* cannot be moved */
-    putFloat(m, ANDROID_LENS_INFO_HYPERFOCAL_DISTANCE, 0);
+    putFloat(m, ANDROID_LENS_INFO_MINIMUM_FOCUS_DISTANCE, c.focus ? kNearest : 0);
+    putFloat(m, ANDROID_LENS_INFO_HYPERFOCAL_DISTANCE, c.focus ? kHyperfocal : 0);
     putByte(m, ANDROID_LENS_INFO_FOCUS_DISTANCE_CALIBRATION,
             ANDROID_LENS_INFO_FOCUS_DISTANCE_CALIBRATION_UNCALIBRATED);
     putByte(m, ANDROID_LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION,
@@ -205,7 +223,7 @@ void fillStatic(const Config& c, CameraMetadata* m) {
     putInt(m, ANDROID_SENSOR_ORIENTATION, c.orientation);
     putInt(m, ANDROID_SYNC_MAX_LATENCY, ANDROID_SYNC_MAX_LATENCY_UNKNOWN);
 
-    const std::vector<int32_t> requests = {
+    std::vector<int32_t> requests = {
         ANDROID_COLOR_CORRECTION_ABERRATION_MODE,
         ANDROID_CONTROL_AE_ANTIBANDING_MODE,
         ANDROID_CONTROL_AE_EXPOSURE_COMPENSATION,
@@ -238,11 +256,12 @@ void fillStatic(const Config& c, CameraMetadata* m) {
         ANDROID_STATISTICS_FACE_DETECT_MODE,
         ANDROID_STATISTICS_HOT_PIXEL_MAP_MODE,
     };
+    if (c.focus) requests.push_back(ANDROID_CONTROL_AF_REGIONS);
     put(m, ANDROID_REQUEST_AVAILABLE_REQUEST_KEYS, requests);
 
     std::vector<int32_t> results = requests;
     for (int32_t tag : {ANDROID_CONTROL_AE_STATE, ANDROID_CONTROL_AF_STATE,
-                        ANDROID_CONTROL_AWB_STATE, ANDROID_FLASH_STATE,
+                        ANDROID_CONTROL_AWB_STATE, ANDROID_FLASH_STATE, ANDROID_LENS_STATE,
                         ANDROID_REQUEST_PIPELINE_DEPTH, ANDROID_SENSOR_TIMESTAMP,
                         ANDROID_STATISTICS_LENS_SHADING_MAP_MODE,
                         ANDROID_STATISTICS_SCENE_FLICKER})
@@ -282,7 +301,10 @@ void fillTemplate(const Config& c, int type, CameraMetadata* m) {
     putInt(m, ANDROID_CONTROL_AE_EXPOSURE_COMPENSATION, 0);
     const int32_t rate[] = {video ? kFps : kSlowFps, kFps};
     put(m, ANDROID_CONTROL_AE_TARGET_FPS_RANGE, rate);
-    putByte(m, ANDROID_CONTROL_AF_MODE, ANDROID_CONTROL_AF_MODE_OFF);
+    putByte(m, ANDROID_CONTROL_AF_MODE,
+            c.focus ? ANDROID_CONTROL_AF_MODE_AUTO : ANDROID_CONTROL_AF_MODE_OFF);
+    const int32_t anywhere[] = {0, 0, 0, 0, 0};
+    if (c.focus) put(m, ANDROID_CONTROL_AF_REGIONS, anywhere);
     putByte(m, ANDROID_CONTROL_AF_TRIGGER, ANDROID_CONTROL_AF_TRIGGER_IDLE);
     putByte(m, ANDROID_CONTROL_AWB_MODE, ANDROID_CONTROL_AWB_MODE_AUTO);
     putByte(m, ANDROID_CONTROL_AWB_LOCK, ANDROID_CONTROL_AWB_LOCK_OFF);
@@ -309,11 +331,7 @@ void fillTemplate(const Config& c, int type, CameraMetadata* m) {
 
 void fillResult(int64_t time, CameraMetadata* m) {
     if (m->update(ANDROID_SENSOR_TIMESTAMP, &time, 1)) ALOGE("no time in the result");
-    /* There is nothing to wait for: the sensor never says that it is not ready */
-    putByte(m, ANDROID_CONTROL_AE_STATE, ANDROID_CONTROL_AE_STATE_CONVERGED);
-    putByte(m, ANDROID_CONTROL_AF_STATE, ANDROID_CONTROL_AF_STATE_INACTIVE);
     putByte(m, ANDROID_CONTROL_AWB_STATE, ANDROID_CONTROL_AWB_STATE_CONVERGED);
-    putByte(m, ANDROID_FLASH_STATE, ANDROID_FLASH_STATE_UNAVAILABLE);
     putByte(m, ANDROID_REQUEST_PIPELINE_DEPTH, 2);
     putByte(m, ANDROID_STATISTICS_LENS_SHADING_MAP_MODE,
             ANDROID_STATISTICS_LENS_SHADING_MAP_MODE_OFF);

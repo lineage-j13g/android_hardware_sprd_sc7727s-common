@@ -19,6 +19,10 @@
  *   haltest hotspot IF       starts the hotspot "haltest", key "haltest123"
  *   haltest codecs           starts and stops the H.264 decoder
  *   haltest camera N FILE    preview, FILE.jpg, FILE-small.jpg and FILE.mp4
+ *   haltest photo N FILE FOCUS FLASH [X Y]
+ *                            FILE.jpg; FOCUS is off, auto or macro, FLASH off,
+ *                            on, auto or torch, X and Y -1000 to 1000
+ *   haltest torch N SECONDS  the flashlight
  *   haltest gps SECONDS      looks for satellites
  *   haltest permissions      stands in for Java's permission service, which
  *                            sound and cameras ask, on a system without Java
@@ -508,6 +512,10 @@ int main(int argc, char** argv) {
     if (what == "hotspot" && argc > 2) return testHotspot(argv[2]);
     if (what == "codecs") return testCodecs();
     if (what == "camera" && argc > 3) return testCamera(atoi(argv[2]), argv[3]);
+    if (what == "photo" && argc > 5)
+        return testPhoto(atoi(argv[2]), argv[3], argv[4], argv[5], argc > 7 ? atoi(argv[6]) : 0,
+                         argc > 7 ? atoi(argv[7]) : 0);
+    if (what == "torch" && argc > 3) return testTorch(atoi(argv[2]), atoi(argv[3]));
     if (what == "gps" && argc > 2) return testGps(atoi(argv[2]));
     if (what == "permissions") return standIn();
     fprintf(stderr, "see haltest.cpp for what to test\n");

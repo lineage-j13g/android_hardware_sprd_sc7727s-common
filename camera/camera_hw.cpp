@@ -9,7 +9,8 @@
  *
  * The camera interface delivers YUV 4:2:2 in the sensor's size.  A small mode
  * feeds preview and video, a large one the photos; for a photo the sensor
- * changes over, which takes about a second, and preview stands still.
+ * changes over, which takes about a second, and preview stands still.  Before
+ * that, the small mode has to find the exposure, which the large one keeps.
  *
  * One thread per open camera takes the requests one after the other.
  */
@@ -40,6 +41,8 @@
 
 #include "capture.h"
 #include "config.h"
+#include "control.h"
+#include "light.h"
 #include "picture.h"
 
 using android::GraphicBufferMapper;
@@ -65,6 +68,7 @@ struct Device {
     camera3_device_t base;
     Config config;
     Capture capture;
+    Control control;
     const camera3_callback_ops_t* callbacks = nullptr;
     camera_metadata_t* templates[CAMERA3_TEMPLATE_COUNT] = {};
     CameraMetadata last;                    /* settings of the previous request */
@@ -77,12 +81,28 @@ struct Device {
     bool broken = false;
     std::thread worker;
 
-    explicit Device(const Config& c) : config(c), capture(c.input) {}
+    explicit Device(const Config& c) : config(c), capture(c.input), control(config, &capture) {}
 };
 
-/* the sensor interface exists once, whichever camera uses it */
+/* The sensor interface exists once, whichever camera uses it.  The flashlight
+ * is only to be had while none does. */
 std::mutex gOpenMutex;
 bool gOpen;
+bool gTorch;
+const camera_module_callbacks_t* gCallbacks;
+
+const std::vector<Config>& cameras();
+
+void tellTorch(int status) {
+    char id[4];
+
+    if (!gCallbacks || !gCallbacks->torch_mode_status_change) return;
+    for (size_t i = 0; i < cameras().size(); i++) {
+        if (!cameras()[i].light) continue;
+        snprintf(id, sizeof(id), "%zu", i);
+        gCallbacks->torch_mode_status_change(gCallbacks, id, status);
+    }
+}
 
 Device* toDevice(const camera3_device_t* d) {
     return static_cast<Device*>(d->priv);
@@ -146,8 +166,8 @@ std::string property(const char* name, const char* fallback) {
     return value;
 }
 
-bool writeJpeg(const CameraMetadata& settings, const Picture& p, const Rect16& crop, int width,
-               int height, uint8_t* out, size_t size) {
+bool writeJpeg(const CameraMetadata& settings, const Picture& p, const Rect16& crop, bool lit,
+               int width, int height, uint8_t* out, size_t size) {
     if (size <= sizeof(camera3_jpeg_blob_t)) return false;
     size_t room = size - sizeof(camera3_jpeg_blob_t);
 
@@ -167,6 +187,7 @@ bool writeJpeg(const CameraMetadata& settings, const Picture& p, const Rect16& c
     if (exif->initialize() && exif->setFromMetadata(settings, width, height) &&
         exif->setMake(property("ro.product.manufacturer", "Android")) &&
         exif->setModel(property("ro.product.model", "Android")) &&
+        exif->setFlash(lit) &&
         exif->generateApp1(thumbnail.empty() ? nullptr : thumbnail.data(), thumbnail.size())) {
         app1 = exif->getApp1Buffer();
         app1Size = exif->getApp1Length();
@@ -188,7 +209,8 @@ bool writeJpeg(const CameraMetadata& settings, const Picture& p, const Rect16& c
     return true;
 }
 
-bool fillBuffer(Device* d, const Request* r, const Picture& p, const camera3_stream_buffer_t& b) {
+bool fillBuffer(Device* d, const Request* r, const Picture& p, const camera3_stream_buffer_t& b,
+                bool lit) {
     GraphicBufferMapper& mapper = GraphicBufferMapper::get();
     buffer_handle_t handle = *b.buffer;
     int width = b.stream->width, height = b.stream->height;
@@ -200,7 +222,8 @@ bool fillBuffer(Device* d, const Request* r, const Picture& p, const camera3_str
         /* the stream has the picture's size, the buffer the file's */
         size_t size = gralloc_handle(handle)->width;
         if (mapper.lock(handle, kCpu, Rect((uint32_t)size, 1u), &addr) || !addr) return false;
-        ok = writeJpeg(r->settings, p, crop, width, height, static_cast<uint8_t*>(addr), size);
+        ok = writeJpeg(r->settings, p, crop, lit, width, height, static_cast<uint8_t*>(addr),
+                       size);
     } else {
         const gralloc_handle_t* h = gralloc_handle(handle);
         android_ycbcr yuv = {};
@@ -226,6 +249,31 @@ bool fillBuffer(Device* d, const Request* r, const Picture& p, const camera3_str
     return ok;
 }
 
+/* The picture for a request.  A photo waits for the light and the exposure. */
+bool takePicture(Device* d, const Request* r, bool photo, bool large, Picture* p) {
+    const Config& c = d->config;
+    Capture& capture = d->capture;
+
+    if (!photo) return capture.start(large ? c.still : c.preview, large) && capture.take(p, false);
+
+    /* several in a row without the light: the first one's exposure is good */
+    if (large && capture.running() && capture.mode() == c.still &&
+        !d->control.wantsLight(r->settings))
+        return capture.take(p, !c.focus);
+
+    if (!capture.start(c.preview, false) || !capture.take(p, true)) return false;
+    d->control.measure();
+    if (d->control.wantsLight(r->settings) && !d->control.lit()) {
+        d->control.light(true);
+        capture.give(*p);
+        if (!capture.take(p, true)) return false;
+    }
+    if (!large) return true;
+    capture.give(*p);
+    /* the back camera's large mode takes over everything as it is */
+    return capture.start(c.still, true) && capture.take(p, !c.focus);
+}
+
 void process(Device* d, Request* r) {
     const Config& c = d->config;
     bool photo = false, large = false;
@@ -236,19 +284,21 @@ void process(Device* d, Request* r) {
         large |= (int)b.stream->width > c.preview.width || (int)b.stream->height > c.preview.height;
     }
 
-    const Mode* mode = large ? &c.still : &c.preview;
-    bool ok = d->capture.start(*mode, large) && d->capture.take(&p, photo);
+    d->control.begin(r->settings, !large && d->capture.running() &&
+                                          d->capture.mode() == c.preview);
+    bool ok = takePicture(d, r, photo, large, &p);
     if (!ok) {
         /* once more from the start; a photo rather small than not at all */
         ALOGW("trying again");
         d->capture.stop();
-        ok = d->capture.start(*mode, large) && d->capture.take(&p, photo);
+        ok = takePicture(d, r, photo, large, &p);
         if (!ok && large) {
             d->capture.stop();
             ok = d->capture.start(c.preview, false) && d->capture.take(&p, photo);
         }
     }
     if (!ok) {
+        d->control.reset();
         d->capture.stop();
         failRequest(d, r);
         notifyError(d, CAMERA3_MSG_ERROR_DEVICE, 0);
@@ -256,6 +306,13 @@ void process(Device* d, Request* r) {
         d->broken = true;
         return;
     }
+
+    if (!large) d->control.look(p);
+    CameraMetadata states;
+    d->control.report(&states);
+    camera_metadata_entry flash = states.find(ANDROID_FLASH_STATE);
+    bool lit = flash.count && flash.data.u8[0] == ANDROID_FLASH_STATE_FIRED;
+    if (photo) d->control.light(false);     /* a torch stays on */
 
     camera3_notify_msg_t shutter = {};
     shutter.type = CAMERA3_MSG_SHUTTER;
@@ -273,7 +330,7 @@ void process(Device* d, Request* r) {
                 close(b.acquire_fence);
                 b.acquire_fence = -1;
             }
-            filled = filled && fillBuffer(d, r, p, b);
+            filled = filled && fillBuffer(d, r, p, b, lit);
             b.release_fence = -1;
             b.status = filled ? CAMERA3_BUFFER_STATUS_OK : CAMERA3_BUFFER_STATUS_ERROR;
             if (!filled) {
@@ -287,6 +344,7 @@ void process(Device* d, Request* r) {
     d->capture.give(p);
 
     fillResult(p.time, &r->settings);
+    r->settings.append(states);
     const camera_metadata_t* metadata = r->settings.getAndLock();
     sendBuffers(d, r->frame, nullptr, 0, metadata);
     r->settings.unlock(metadata);
@@ -298,8 +356,10 @@ void work(Device* d) {
     while (!d->quit) {
         if (d->queue.empty()) {
             /* memory and power back, when nobody wants pictures */
-            if (!d->changed.wait_for(lock, kIdle, [d] { return d->quit || !d->queue.empty(); }))
+            if (!d->changed.wait_for(lock, kIdle, [d] { return d->quit || !d->queue.empty(); })) {
+                d->control.reset();
                 d->capture.stop();
+            }
             d->changed.wait(lock, [d] { return d->quit || !d->queue.empty(); });
             continue;
         }
@@ -317,6 +377,7 @@ void work(Device* d) {
         d->busy = false;
         d->changed.notify_all();
     }
+    d->control.reset();
     d->capture.stop();
 }
 
@@ -367,6 +428,7 @@ int configureStreams(const camera3_device_t* dev, camera3_stream_configuration_t
     std::unique_lock<std::mutex> lock(d->mutex);
     d->changed.wait(lock, [d] { return d->queue.empty() && !d->busy; });
     d->last.clear();
+    d->control.restart();
     return 0;
 }
 
@@ -470,6 +532,7 @@ int deviceClose(hw_device_t* dev) {
     delete d;
     std::lock_guard<std::mutex> lock(gOpenMutex);
     gOpen = false;
+    tellTorch(TORCH_MODE_STATUS_AVAILABLE_OFF);
     return 0;
 }
 
@@ -481,6 +544,9 @@ int moduleOpen(const hw_module_t* module, const char* id, hw_device_t** out) {
         std::lock_guard<std::mutex> lock(gOpenMutex);
         if (gOpen) return -EUSERS;
         gOpen = true;
+        if (gTorch) lightSet(false);
+        gTorch = false;
+        tellTorch(TORCH_MODE_STATUS_NOT_AVAILABLE);
     }
     Device* d = new Device(cameras()[n]);
     d->base.common.tag = HARDWARE_DEVICE_TAG;
@@ -520,8 +586,23 @@ int cameraInfo(int id, camera_info* info) {
     return 0;
 }
 
-int setCallbacks(const camera_module_callbacks_t*) {
-    return 0;       /* nothing is ever plugged in or out */
+int setCallbacks(const camera_module_callbacks_t* callbacks) {
+    std::lock_guard<std::mutex> lock(gOpenMutex);
+    gCallbacks = callbacks;
+    return 0;
+}
+
+int setTorch(const char* id, bool on) {
+    size_t n = atoi(id);
+
+    if (n >= cameras().size()) return -EINVAL;
+    if (!cameras()[n].light) return -ENOSYS;
+    std::lock_guard<std::mutex> lock(gOpenMutex);
+    if (gOpen) return -EBUSY;
+    if (!lightSet(on)) return -EINVAL;
+    gTorch = on;
+    tellTorch(on ? TORCH_MODE_STATUS_AVAILABLE_ON : TORCH_MODE_STATUS_AVAILABLE_OFF);
+    return 0;
 }
 
 hw_module_methods_t methods = {
@@ -547,7 +628,7 @@ __attribute__((visibility("default"))) camera_module_t HAL_MODULE_INFO_SYM = {
     .set_callbacks = setCallbacks,
     .get_vendor_tag_ops = nullptr,
     .open_legacy = nullptr,
-    .set_torch_mode = nullptr,
+    .set_torch_mode = setTorch,
     .init = nullptr,
     .reserved = {0},
 };

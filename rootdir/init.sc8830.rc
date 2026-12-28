@@ -56,6 +56,10 @@ on boot
     chown system system /sys/class/leds/vibrator/duration
     chown system system /sys/class/leds/vibrator/activate
 
+    # The lamp next to the back camera, for photos and as a flashlight
+    chown system camera /sys/class/leds/torch/brightness
+    chmod 0664 /sys/class/leds/torch/brightness
+
     # Memory compresses faster than flash reads: use it early
     write /proc/sys/vm/swappiness 100
     write /proc/sys/vm/page-cluster 0

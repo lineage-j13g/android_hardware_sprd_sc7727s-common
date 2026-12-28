@@ -4,7 +4,7 @@ Android 9 (LineageOS 16.0) support for phones with the Spreadtrum SC7727S that r
 
 **Status: starts on the phone.** The first build reached the setup wizard on a SM-J100H, with picture and sound. What failed there (crashing apps, Wi-Fi, storage) is fixed since, but not tried on the phone again.
 
-The native half of Android 9 (everything but Java) also runs in an emulator of the phone. Tried only there so far: headset with microphone and buttons, both cameras (preview, photo, zoom, video), hotspot, and the GPS software up to its first words to the receiver.
+The native half of Android 9 (everything but Java) also runs in an emulator of the phone. Tried only there so far: headset with microphone and buttons, both cameras (preview, photo, zoom, video, autofocus, light), hotspot, and the GPS software up to its first words to the receiver.
 
 | Folder | Content |
 |---|---|
@@ -16,7 +16,7 @@ The native half of Android 9 (everything but Java) also runs in an emulator of t
 | `libdrm/`, `drm_hwcomposer/` | newer than Android 9's own, see their `SOURCE` files |
 | `gralloc/` | `gralloc.sc8830`: buffers from ION, contiguous where the screen or the codec needs it |
 | `audio/` | `audio.primary.sc8830` for the ALSA card |
-| `camera/` | `camera.sc8830`: camera HAL 3 on V4L2; the CPU converts, scales and makes the JPEGs |
+| `camera/` | `camera.sc8830`: camera HAL 3 on V4L2; the CPU converts, scales and makes the JPEGs. Autofocus is the sensor's own, the lamp the LED `torch` |
 | `gps/` | what Broadcom's closed GPS daemon misses in Android 9, and its service file |
 | `lights/` | backlight |
 | `sensors/` | `sensors.sc8830`: accelerometer and proximity through IIO |
@@ -26,7 +26,7 @@ The native half of Android 9 (everything but Java) also runs in an emulator of t
 | `tests/` | `sc8830_haltest`: uses each part the way Android does, without Java |
 | `omx/` | `libstagefrighthw`: H.264 decoder up to 720p, on Spreadtrum's closed library from the vendor tree |
 
-Not there: calls, FM radio, video encoding in hardware. The cameras have no autofocus, flash or exposure settings, and preview and video end at 640x480.
+Not there: calls, FM radio, video encoding in hardware. The cameras have no exposure settings and no continuous autofocus, and preview and video end at 640x480. The "flash" is the lamp at its steady 100 mA, which reaches less far than the short bright pulse of the stock software.
 
 ## Use
 

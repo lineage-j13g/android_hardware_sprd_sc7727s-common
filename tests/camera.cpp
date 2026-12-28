@@ -18,6 +18,7 @@
 #include <string>
 
 #include <android/hardware/ICameraService.h>
+#include <binder/Binder.h>
 #include <binder/IMemory.h>
 #include <binder/IServiceManager.h>
 #include <camera/Camera.h>
@@ -40,6 +41,7 @@ struct Listener : public CameraListener {
     std::mutex mutex;
     std::condition_variable changed;
     int frames = 0, errors = 0, shutters = 0;
+    int focus = -1;
     int low = 255, high = 0;
     std::string photo;
     std::string path;
@@ -51,6 +53,7 @@ struct Listener : public CameraListener {
             errors++;
         }
         if (type == CAMERA_MSG_SHUTTER) shutters++;
+        if (type == CAMERA_MSG_FOCUS) focus = ext1;
         changed.notify_all();
     }
     void postData(int32_t type, const sp<IMemory>& data, camera_frame_metadata_t*) override {
@@ -213,5 +216,89 @@ int testCamera(int id, const char* path) {
     camera->disconnect();
     std::lock_guard<std::mutex> lock(listener->mutex);
     check("no errors", !listener->errors);
+    return count != 0;
+}
+
+int testPhoto(int id, const char* path, const char* focus, const char* flash, int x, int y) {
+    allowCameraUser();
+    sp<Listener> listener = new Listener();
+    sp<Camera> camera =
+            Camera::connect(id, String16("haltest"), Camera::USE_CALLING_UID, Camera::USE_CALLING_PID);
+    check("opens", camera != nullptr);
+    if (camera == nullptr) return 1;
+    camera->setListener(listener);
+    CameraParameters params(camera->getParameters());
+    printf("focus %s, areas %s\nflash %s\n", params.get(CameraParameters::KEY_SUPPORTED_FOCUS_MODES),
+           params.get(CameraParameters::KEY_MAX_NUM_FOCUS_AREAS),
+           params.get(CameraParameters::KEY_SUPPORTED_FLASH_MODES));
+
+    sp<SurfaceComposerClient> client = new SurfaceComposerClient();
+    sp<SurfaceControl> control = client->createSurface(String8("camera"), 480, 360,
+                                                       PIXEL_FORMAT_RGBX_8888, 0);
+    SurfaceComposerClient::Transaction t;
+    t.setLayer(control, 0x7fff0000).setPosition(control, 0, 100).show(control).apply();
+    sp<Surface> surface = control->getSurface();
+    camera->setPreviewTarget(surface->getIGraphicBufferProducer());
+    params.setPreviewSize(640, 480);
+    params.set(CameraParameters::KEY_FLASH_MODE, flash);
+    bool search = strcmp(focus, "off");
+    if (search) {
+        params.set(CameraParameters::KEY_FOCUS_MODE, focus);
+        if (x || y) {
+            char area[64];
+            snprintf(area, sizeof(area), "(%d,%d,%d,%d,1000)", x - 50, y - 50, x + 50, y + 50);
+            params.set(CameraParameters::KEY_FOCUS_AREAS, area);
+        }
+    }
+    check("settings", camera->setParameters(params.flatten()) == OK);
+    check("preview starts", camera->startPreview() == OK);
+    sleep(3);
+
+    if (search) {
+        int64_t start = now();
+        check("focus starts", camera->autoFocus() == OK);
+        std::unique_lock<std::mutex> lock(listener->mutex);
+        listener->changed.wait_for(lock, std::chrono::seconds(10), [&] { return listener->focus >= 0; });
+        printf("focus: %s after %lld ms\n",
+               listener->focus < 0 ? "no answer" : listener->focus ? "sharp" : "failed",
+               (long long)(now() - start));
+        check("focus answers", listener->focus >= 0);
+    }
+
+    int64_t start = now();
+    check("photo starts", camera->takePicture(CAMERA_MSG_SHUTTER | CAMERA_MSG_COMPRESSED_IMAGE) == OK);
+    {
+        std::unique_lock<std::mutex> lock(listener->mutex);
+        listener->changed.wait_for(lock, std::chrono::seconds(20),
+                                   [&] { return !listener->photo.empty(); });
+        printf("%zu bytes after %lld ms\n", listener->photo.size(), (long long)(now() - start));
+        check("photo", listener->photo.size() > 5000);
+        if (FILE* f = fopen((std::string(path) + ".jpg").c_str(), "w")) {
+            fwrite(listener->photo.data(), 1, listener->photo.size(), f);
+            fclose(f);
+        }
+    }
+    camera->startPreview();
+    sleep(1);
+    camera->cancelAutoFocus();
+    camera->stopPreview();
+    camera->disconnect();
+    std::lock_guard<std::mutex> lock(listener->mutex);
+    check("no errors", !listener->errors);
+    return count != 0;
+}
+
+int testTorch(int id, int seconds) {
+    allowCameraUser();
+    sp<IBinder> binder = defaultServiceManager()->checkService(String16("media.camera"));
+    if (binder == nullptr) return 1;
+    sp<hardware::ICameraService> service = interface_cast<hardware::ICameraService>(binder);
+    sp<IBinder> me = new BBinder();
+    String16 name(std::to_string(id).c_str());
+    binder::Status status = service->setTorchMode(name, true, me);
+    printf("on: %s\n", status.toString8().string());
+    check("flashlight on", status.isOk());
+    sleep(seconds);
+    check("flashlight off", service->setTorchMode(name, false, me).isOk());
     return count != 0;
 }
