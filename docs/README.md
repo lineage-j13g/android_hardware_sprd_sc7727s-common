@@ -7,4 +7,6 @@
 | [video-decoder.md](video-decoder.md) | our H.264 decoder: its parts, its limits, its tests |
 | [gps-daemon.md](gps-daemon.md) | the messages between Android's GPS library and `gpsd` |
 | [agps-agent.md](agps-agent.md) | how `gpsd` talks to the modem |
+| [camera-sensors.md](camera-sensors.md) | what the two camera sensors are set up with, and the program for the one in the back |
+| [radio-firmware.md](radio-firmware.md) | the firmware for Wi-Fi and Bluetooth: where it is from, how to change back, why there is no open one |
 | [method.md](method.md) | how these things were found out, and how to do it again |

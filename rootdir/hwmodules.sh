@@ -7,7 +7,7 @@
 # Loads the drivers that are modules.  The order matters, and some have to
 # wait for the hardware, so init's insmod is not enough.
 M=/vendor/lib/modules
-load() { insmod $M/$1.ko 2>/dev/null || log -p e -t hwmodules "$1 did not load"; }
+load() { m=$1; shift; insmod $M/$m.ko "$@" 2>/dev/null || log -p e -t hwmodules "$m did not load"; }
 
 # Sound
 load snd-soc-sprd-scx30g
@@ -26,8 +26,18 @@ load hci_uart
 
 # Wi-Fi.  Its power switch comes last, so that a memory card has had the time
 # to become mmcblk1, which the name of its partitions depends on.
+#
+# "setprop persist.vendor.wifi.stock_fw 1" and a restart: the phone maker's
+# firmware for the chip instead of the one from linux-firmware.
+i=0
+while [ "$(getprop ro.persistent_properties.ready)" != true ] && [ $i -lt 10 ]; do sleep 1; i=$((i + 1)); done
+stock=
+if [ "$(getprop persist.vendor.wifi.stock_fw)" = 1 ]; then
+	stock=alternative_fw_path=brcm/stock/
+	log -p i -t hwmodules "Wi-Fi with the phone maker's firmware"
+fi
 load brcmutil
-load brcmfmac
+load brcmfmac $stock
 i=0
 while [ ! -e /sys/block/mmcblk1 ] && [ $i -lt 3 ]; do sleep 1; i=$((i + 1)); done
 load pwrseq_simple

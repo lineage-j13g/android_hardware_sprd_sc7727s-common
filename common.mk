@@ -107,10 +107,13 @@ PRODUCT_PACKAGES += \
     sensors.sc8830
 
 # Cameras.  The phone's tree says what is on which input, see camera/config.h.
+# What the sensors are set up with is made in camera/sensors.
 PRODUCT_PACKAGES += \
     android.hardware.camera.provider@2.4-impl \
     android.hardware.camera.provider@2.4-service \
-    camera.sc8830
+    camera.sc8830 \
+    sr200pc20.fw \
+    sr541.fw
 
 # GPS.  Broadcom's closed daemon comes from the phone's vendor tree, gps.xml from
 # the phone's own; the rest is in gps/.

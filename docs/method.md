@@ -6,7 +6,7 @@
 4. The new code was written from the description and from the public standard (ITU-T H.264, Android's `gps.h`).
 5. New and old then got the same input in the same bench, and what they told the chip or `gpsd` was compared, piece by piece.
 
-The benches are in `tests/avc` and `tests/gps`. They hold no closed code. To compare again, take the closed libraries out of the firmware of your own phone, put them into a folder, and:
+The benches are in `tests/avc`, `tests/gps` and `tests/camera` (see [camera-sensors.md](camera-sensors.md)). They hold no closed code. To compare again, take the closed libraries out of the firmware of your own phone, put them into a folder, and:
 
 ```
 export CLOSED=/that/folder
