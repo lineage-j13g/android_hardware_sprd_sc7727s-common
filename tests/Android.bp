@@ -9,6 +9,7 @@ cc_binary {
         "camera.cpp",
         "gps.cpp",
         "haltest.cpp",
+        "video.cpp",
     ],
     cflags: [
         "-Wall",
@@ -34,6 +35,7 @@ cc_binary {
         "libhidltransport",
         "liblog",
         "libmedia",
+        "libmedia_omx",
         "libstagefright",
         "libstagefright_foundation",
         "libui",

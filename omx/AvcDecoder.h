@@ -8,13 +8,13 @@
 #define SPRD_OMX_AVC_DECODER_H_
 
 #include <memory>
-#include <vector>
 
 #include <log/log.h>
 #include <media/stagefright/omx/SoftVideoDecoderOMXComponent.h>
 
-#include "AvcLibrary.h"
 #include "DmaBuffer.h"
+#include "VspDevice.h"
+#include "avc/Decoder.h"
 
 namespace android {
 
@@ -23,7 +23,7 @@ namespace android {
  * buffers, and finished pictures are copied out.  That costs a little time
  * and spares the codec from holding on to buffers that the screen needs.
  */
-class AvcDecoder : public SoftVideoDecoderOMXComponent {
+class AvcDecoder : public SoftVideoDecoderOMXComponent, private sprd::Allocator {
   public:
     AvcDecoder(const char* name, const OMX_CALLBACKTYPE* callbacks, OMX_PTR appData,
                OMX_COMPONENTTYPE** component);
@@ -31,64 +31,33 @@ class AvcDecoder : public SoftVideoDecoderOMXComponent {
     OMX_ERRORTYPE initCheck() const override;
 
   protected:
-    ~AvcDecoder() override;
     void onQueueFilled(OMX_U32 portIndex) override;
     void onPortFlushCompleted(OMX_U32 portIndex) override;
     void onReset() override;
 
   private:
-    struct Picture {
-        DmaBuffer buffer;
-        int holds = 0;
-    };
+    /* sprd::Allocator */
+    std::unique_ptr<sprd::Memory> allocate(size_t size, bool cached) override;
+    void startOver() override;
 
-    enum Result { kDone, kPortChanges, kFailed };
-
-    static int hold(void* user, void* picture);
-    static int drop(void* user, void* picture);
-    static int needMemory(void* user, unsigned int size);
-    static int needBlockInfo(void* user, unsigned int size, unsigned long* address);
-
-    bool openLibrary();
-    bool startDecoder();
-    bool restart();
-    void stopDecoder();
-    Picture* freePicture();
-    Result decodeUnit(const uint8_t* data, size_t size, OMX_TICKS time);
-    Result checkFormat();
-    void showPicture(const Picture* picture, uint64_t time);
-    bool sendPending();
+    void decodeUnit(const uint8_t* data, size_t size, OMX_TICKS time);
+    bool sendPictures();
+    bool matchPort(const sprd::Sps& sps);
     void sendEnd();
+    void forget();
     void fail(OMX_ERRORTYPE error);
 
-    void* mLibrary = nullptr;
-    sprd::Library mCalls = {};
-    sprd::Handle mHandle = {};
-    bool mStarted = false;
-    bool mRestart = false;
+    std::shared_ptr<DmaPool> mPool;
+    VspDevice mDevice;
+    std::unique_ptr<sprd::Decoder> mDecoder;
+
+    /* finished, waiting for a buffer of the output port */
+    bool mPending = false;
+    sprd::Decoder::Shown mPicture;
+
     bool mFailed = false;
     bool mInputEnded = false;
     bool mAllSent = false;
-    bool mNeedKeyFrame = true;
-    int32_t mNextId = 0;
-
-    std::unique_ptr<DmaPool> mPool;
-    DmaBuffer mStream;
-    std::unique_ptr<DmaBuffer> mExtra;
-    std::vector<std::unique_ptr<DmaBuffer>> mBlockInfo;
-    std::vector<std::unique_ptr<Picture>> mPictures;
-    std::vector<std::unique_ptr<Picture>> mOldPictures;
-    std::vector<uint8_t> mInternal;
-    size_t mPictureSize = 0;
-    uint32_t mCodedWidth = 0;
-    uint32_t mCodedHeight = 0;
-
-    /* finished, waiting for a buffer of the output port */
-    const Picture* mPending = nullptr;
-    uint64_t mPendingTime = 0;
-
-    /* parameter sets, to start again after the decoder was reset */
-    std::vector<uint8_t> mSps, mPps;
 };
 
 }  // namespace android

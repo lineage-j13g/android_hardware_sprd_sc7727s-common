@@ -10,9 +10,16 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include <memory>
+
+#include "avc/Decoder.h"
+
 namespace android {
 
-/* Opens ION and the codec's node once for all buffers of a decoder */
+/*
+ * Opens ION and the codec's node once for the buffers of a decoder.  The kernel
+ * lets go of them all together, when the last buffer has closed its pool.
+ */
 class DmaPool {
   public:
     DmaPool();
@@ -29,18 +36,20 @@ class DmaPool {
 };
 
 /* Contiguous memory with an address that the codec can use */
-class DmaBuffer {
+class DmaBuffer : public sprd::Memory {
   public:
-    ~DmaBuffer();
-    bool allocate(const DmaPool& pool, size_t size, bool cached);
-    /* around every access by the CPU to a cached buffer */
-    void begin(bool write) const;
-    void end(bool write) const;
-    uint8_t* data() const { return mData; }
-    uint32_t address() const { return mAddress; }
-    size_t size() const { return mSize; }
+    ~DmaBuffer() override;
+    static std::unique_ptr<DmaBuffer> make(const std::shared_ptr<DmaPool>& pool, size_t size,
+                                           bool cached);
+    void begin(bool write) const override;
+    void end(bool write) const override;
+    uint8_t* data() const override { return mData; }
+    uint32_t address() const override { return mAddress; }
 
   private:
+    DmaBuffer() {}
+
+    std::shared_ptr<DmaPool> mPool;
     int mFd = -1;
     uint8_t* mData = nullptr;
     uint32_t mAddress = 0;

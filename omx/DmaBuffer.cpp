@@ -61,25 +61,29 @@ DmaBuffer::~DmaBuffer() {
     if (mFd >= 0) close(mFd);
 }
 
-bool DmaBuffer::allocate(const DmaPool& pool, size_t size, bool cached) {
-    size = (size + 4095) & ~4095;
-    if (ion_alloc_fd(pool.ion(), size, 0, pool.heaps(), cached ? ION_FLAG_CACHED : 0, &mFd)) {
-        mFd = -1;
-        ALOGE("no contiguous memory for %zu bytes", size);
-        return false;
-    }
-    void* data = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_SHARED, mFd, 0);
-    if (data == MAP_FAILED) return false;
-    mData = static_cast<uint8_t*>(data);
-    mSize = size;
+std::unique_ptr<DmaBuffer> DmaBuffer::make(const std::shared_ptr<DmaPool>& pool, size_t size,
+                                           bool cached) {
+    std::unique_ptr<DmaBuffer> b(new DmaBuffer());
 
-    VspBuffer request = {mFd, 0, 0};
-    if (ioctl(pool.vsp(), VSP_MAP_BUFFER, &request) || request.size < size) {
-        ALOGE("the codec does not take a buffer: %s", strerror(errno));
-        return false;
+    b->mPool = pool;
+    size = (size + 4095) & ~4095;
+    if (ion_alloc_fd(pool->ion(), size, 0, pool->heaps(), cached ? ION_FLAG_CACHED : 0, &b->mFd)) {
+        b->mFd = -1;
+        ALOGE("no contiguous memory for %zu bytes", size);
+        return nullptr;
     }
-    mAddress = request.address;
-    return true;
+    void* data = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_SHARED, b->mFd, 0);
+    if (data == MAP_FAILED) return nullptr;
+    b->mData = static_cast<uint8_t*>(data);
+    b->mSize = size;
+
+    VspBuffer request = {b->mFd, 0, 0};
+    if (ioctl(pool->vsp(), VSP_MAP_BUFFER, &request) || request.size < size) {
+        ALOGE("the codec does not take a buffer: %s", strerror(errno));
+        return nullptr;
+    }
+    b->mAddress = request.address;
+    return b;
 }
 
 static void syncBuffer(int fd, uint64_t flags) {

@@ -18,6 +18,7 @@
  *   haltest wifi NAME KEY    joins a network through wpa_supplicant's HAL
  *   haltest hotspot IF       starts the hotspot "haltest", key "haltest123"
  *   haltest codecs           starts and stops the H.264 decoder
+ *   haltest video FILE...    decodes .264 files with the codec and in software
  *   haltest camera N FILE    preview, FILE.jpg, FILE-small.jpg and FILE.mp4
  *   haltest photo N FILE FOCUS FLASH [X Y]
  *                            FILE.jpg; FOCUS is off, auto or macro, FLASH off,
@@ -69,6 +70,7 @@
 
 #include "camera.h"
 #include "gps.h"
+#include "video.h"
 
 using namespace android;
 using hardware::hidl_vec;
@@ -511,6 +513,11 @@ int main(int argc, char** argv) {
     if (what == "wifi" && argc > 3) return testWifi(argv[2], argv[3]);
     if (what == "hotspot" && argc > 2) return testHotspot(argv[2]);
     if (what == "codecs") return testCodecs();
+    if (what == "video" && argc > 2) {
+        int bad = 0;
+        for (int i = 2; i < argc; i++) bad += testVideo(argv[i]);
+        return bad;
+    }
     if (what == "camera" && argc > 3) return testCamera(atoi(argv[2]), argv[3]);
     if (what == "photo" && argc > 5)
         return testPhoto(atoi(argv[2]), argv[3], argv[4], argv[5], argc > 7 ? atoi(argv[6]) : 0,
