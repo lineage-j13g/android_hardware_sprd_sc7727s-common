@@ -2,7 +2,9 @@
 
 Android 9 (LineageOS 16.0) support for phones with the Spreadtrum SC7727S that run Linux 4.19. Everything here talks to standard kernel interfaces (DRM, ALSA, IIO, LEDs, nl80211). No closed files, no patches to AOSP.
 
-**Status: complete enough for a first start.** The native half of Android 9 (everything but Java) was built from these trees with LineageOS's own build system and run in an emulator of the phone: init, storage, USB, firewall and traffic counters, SurfaceFlinger on Mesa, video layers, sound on speaker and headphones, recording, sensors, backlight and vibrator work there. **No Android has run on a phone yet.** Not tested before that: what the GPU draws, decoded video pictures, Wi-Fi and Bluetooth.
+**Status: starts on the phone.** The first build reached the setup wizard on a SM-J100H, with picture and sound. What failed there (crashing apps, Wi-Fi, storage) is fixed since, but not tried on the phone again.
+
+The native half of Android 9 (everything but Java) also runs in an emulator of the phone. Tried only there so far: headset with microphone and buttons, both cameras (preview, photo, zoom, video), hotspot, and the GPS software up to its first words to the receiver.
 
 | Folder | Content |
 |---|---|
@@ -14,6 +16,8 @@ Android 9 (LineageOS 16.0) support for phones with the Spreadtrum SC7727S that r
 | `libdrm/`, `drm_hwcomposer/` | newer than Android 9's own, see their `SOURCE` files |
 | `gralloc/` | `gralloc.sc8830`: buffers from ION, contiguous where the screen or the codec needs it |
 | `audio/` | `audio.primary.sc8830` for the ALSA card |
+| `camera/` | `camera.sc8830`: camera HAL 3 on V4L2; the CPU converts, scales and makes the JPEGs |
+| `gps/` | what Broadcom's closed GPS daemon misses in Android 9, and its service file |
 | `lights/` | backlight |
 | `sensors/` | `sensors.sc8830`: accelerometer and proximity through IIO |
 | `macaddr/` | gives Wi-Fi the phone's own address |
@@ -22,11 +26,11 @@ Android 9 (LineageOS 16.0) support for phones with the Spreadtrum SC7727S that r
 | `tests/` | `sc8830_haltest`: uses each part the way Android does, without Java |
 | `omx/` | `libstagefrighthw`: H.264 decoder up to 720p, on Spreadtrum's closed library from the vendor tree |
 
-Not there: calls, camera, GPS, FM radio, headset microphone and buttons, video encoding in hardware.
+Not there: calls, FM radio, video encoding in hardware. The cameras have no autofocus, flash or exposure settings, and preview and video end at 640x480.
 
 ## Use
 
-In the phone's tree: `include hardware/sprd/sc7727s-common/BoardConfigCommon.mk` and inherit `common.mk`. The phone's tree sets `TARGET_KERNEL_SOURCE`, `BOARD_SPRD_DTBS` (one device tree for each board id, in order) and the partition sizes.
+In the phone's tree: `include hardware/sprd/sc7727s-common/BoardConfigCommon.mk` and inherit `common.mk`. The phone's tree sets `TARGET_KERNEL_SOURCE`, `BOARD_SPRD_DTBS` (one device tree for each board id, in order) and the partition sizes. It also describes the cameras (`ro.vendor.camera.<input>`, see `camera/config.h`) and brings `gps.xml`.
 
 `export SC7727S_BOOTLOG=true` before the build keeps the logs of the last four starts in `/data/bootlog`.
 

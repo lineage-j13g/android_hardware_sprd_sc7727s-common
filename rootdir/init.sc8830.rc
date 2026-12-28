@@ -31,6 +31,18 @@ on post-fs
     insmod /vendor/lib/modules/scx30g-gpu-power.ko
     insmod /vendor/lib/modules/lima.ko
 
+    # The cameras: their service counts them once, when it starts
+    insmod /vendor/lib/modules/v4l2-fwnode.ko
+    insmod /vendor/lib/modules/videobuf2-common.ko
+    insmod /vendor/lib/modules/videobuf2-memops.ko
+    insmod /vendor/lib/modules/videobuf2-v4l2.ko
+    insmod /vendor/lib/modules/videobuf2-dma-contig.ko
+    insmod /vendor/lib/modules/sr541.ko
+    insmod /vendor/lib/modules/sprd-dcam.ko
+
+    # The GPS receiver's power switch
+    insmod /vendor/lib/modules/samsung-gps-power.ko
+
 on post-fs-data
     setprop vold.post_fs_data_done 1
 

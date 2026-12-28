@@ -18,8 +18,10 @@
  *   haltest wifi NAME KEY    joins a network through wpa_supplicant's HAL
  *   haltest hotspot IF       starts the hotspot "haltest", key "haltest123"
  *   haltest codecs           starts and stops the H.264 decoder
+ *   haltest camera N FILE    preview, FILE.jpg, FILE-small.jpg and FILE.mp4
+ *   haltest gps SECONDS      looks for satellites
  *   haltest permissions      stands in for Java's permission service, which
- *                            sound asks, on a system without Java
+ *                            sound and cameras ask, on a system without Java
  */
 
 #include <math.h>
@@ -41,8 +43,10 @@
 #include <android/hardware/wifi/supplicant/1.1/ISupplicant.h>
 #include <android/hardware/wifi/supplicant/1.0/ISupplicantStaIface.h>
 #include <android/hardware/wifi/supplicant/1.0/ISupplicantStaNetwork.h>
+#include <binder/IAppOpsService.h>
 #include <binder/IPCThreadState.h>
 #include <binder/IPermissionController.h>
+#include <binder/IProcessInfoService.h>
 #include <binder/IServiceManager.h>
 #include <binder/ProcessState.h>
 #include <gui/ISurfaceComposer.h>
@@ -58,6 +62,9 @@
 #include <media/stagefright/foundation/AMessage.h>
 #include <system/window.h>
 #include <ui/DisplayInfo.h>
+
+#include "camera.h"
+#include "gps.h"
 
 using namespace android;
 using hardware::hidl_vec;
@@ -174,6 +181,7 @@ int testImages() {
             {"RGB_565", HAL_PIXEL_FORMAT_RGB_565, GRALLOC_USAGE_HW_RENDER},
             {"YV12", HAL_PIXEL_FORMAT_YV12, 0},
             {"YCbCr_420_888", HAL_PIXEL_FORMAT_YCbCr_420_888, 0},
+            {"camera", HAL_PIXEL_FORMAT_IMPLEMENTATION_DEFINED, GRALLOC_USAGE_HW_CAMERA_WRITE},
     };
     EGLDisplay display = eglGetDisplay(EGL_DEFAULT_DISPLAY);
     int bad = 0;
@@ -433,12 +441,51 @@ struct AllowAll : public BnPermissionController {
     int getPackageUid(const String16&, int) override { return 0; }
 };
 
+struct AllowOps : public BnAppOpsService {
+    int32_t checkOperation(int32_t, int32_t, const String16&) override { return 0; }
+    int32_t noteOperation(int32_t, int32_t, const String16&) override { return 0; }
+    int32_t startOperation(const sp<IBinder>&, int32_t, int32_t, const String16&, bool) override {
+        return 0;
+    }
+    void finishOperation(const sp<IBinder>&, int32_t, int32_t, const String16&) override {}
+    void startWatchingMode(int32_t, const String16&, const sp<IAppOpsCallback>&) override {}
+    void stopWatchingMode(const sp<IAppOpsCallback>&) override {}
+    sp<IBinder> getToken(const sp<IBinder>&) override { return new BBinder; }
+    int32_t permissionToOpCode(const String16&) override { return -1; }
+};
+
+/* every process is in the foreground */
+struct Processes : public BBinder {
+    status_t onTransact(uint32_t code, const Parcel& data, Parcel* reply, uint32_t) override {
+        if (!data.enforceInterface(IProcessInfoService::descriptor))
+            return PERMISSION_DENIED;
+        std::vector<int32_t> zeros(data.readInt32());
+        reply->writeNoException();
+        reply->writeInt32Array(zeros.size(), zeros.data());
+        if (code == IProcessInfoService::GET_PROCESS_STATES_AND_OOM_SCORES_FROM_PIDS)
+            reply->writeInt32Array(zeros.size(), zeros.data());
+        reply->writeInt32(0);
+        return OK;
+    }
+};
+
+struct Priorities : public BBinder {
+    status_t onTransact(uint32_t, const Parcel&, Parcel* reply, uint32_t) override {
+        reply->writeNoException();
+        reply->writeInt32(0);
+        return OK;
+    }
+};
+
 int standIn() {
     if (defaultServiceManager()->checkService(String16("permission")) != nullptr)
         return result("Java is there already", false);
     defaultServiceManager()->addService(String16("permission"), new AllowAll);
     if (defaultServiceManager()->checkService(String16("activity")) == nullptr)
         defaultServiceManager()->addService(String16("activity"), new BBinder);
+    defaultServiceManager()->addService(String16("appops"), new AllowOps);
+    defaultServiceManager()->addService(String16("processinfo"), new Processes);
+    defaultServiceManager()->addService(String16("scheduling_policy"), new Priorities);
     IPCThreadState::self()->joinThreadPool();
     return 0;
 }
@@ -460,6 +507,8 @@ int main(int argc, char** argv) {
     if (what == "wifi" && argc > 3) return testWifi(argv[2], argv[3]);
     if (what == "hotspot" && argc > 2) return testHotspot(argv[2]);
     if (what == "codecs") return testCodecs();
+    if (what == "camera" && argc > 3) return testCamera(atoi(argv[2]), argv[3]);
+    if (what == "gps" && argc > 2) return testGps(atoi(argv[2]));
     if (what == "permissions") return standIn();
     fprintf(stderr, "see haltest.cpp for what to test\n");
     return 2;

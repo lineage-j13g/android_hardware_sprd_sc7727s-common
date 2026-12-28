@@ -106,6 +106,22 @@ PRODUCT_PACKAGES += \
     android.hardware.sensors@1.0-service \
     sensors.sc8830
 
+# Cameras.  The phone's tree says what is on which input, see camera/config.h.
+PRODUCT_PACKAGES += \
+    android.hardware.camera.provider@2.4-impl \
+    android.hardware.camera.provider@2.4-service \
+    camera.sc8830
+
+# GPS, with Broadcom's closed daemon from the phone's vendor tree.  The phone's
+# tree brings gps.xml.
+PRODUCT_PACKAGES += \
+    android.hardware.gnss@1.0-impl \
+    android.hardware.gnss@1.0-service \
+    libstlport
+
+PRODUCT_COPY_FILES += \
+    $(SC7727S_COMMON)/gps/gps.rc:$(TARGET_COPY_OUT_VENDOR)/etc/init/gps.rc
+
 # Graphics: buffers from ION, drawn by Mesa (Lima), shown by the DRM composer
 PRODUCT_PACKAGES += \
     android.hardware.graphics.allocator@2.0-impl \

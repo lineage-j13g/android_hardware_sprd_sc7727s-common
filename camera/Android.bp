@@ -1,0 +1,42 @@
+// Copyright (C) 2026 The LineageOS Project
+//
+// SPDX-License-Identifier: Apache-2.0
+
+cc_library_shared {
+    name: "camera.sc8830",
+    relative_install_path: "hw",
+    vendor: true,
+    srcs: [
+        "camera_hw.cpp",
+        "capture.cpp",
+        "config.cpp",
+        "picture.cpp",
+    ],
+    cflags: [
+        "-DLOG_TAG=\"camera.sc8830\"",
+        "-O2",
+        "-Wall",
+        "-Werror",
+        "-Wextra",
+        "-Wno-unused-parameter",
+    ],
+    header_libs: ["libhardware_headers"],
+    static_libs: [
+        "android.hardware.camera.common@1.0-helper",
+        "libyuv_static",
+    ],
+    shared_libs: [
+        "libcamera_metadata",
+        "libcutils",
+        "libdrm",
+        "libexif",
+        "libhardware",
+        "libjpeg",
+        "liblog",
+        "libsync",
+        "libui",
+        "libutils",
+        "android.hardware.graphics.mapper@2.0",
+        "libhidlbase",
+    ],
+}

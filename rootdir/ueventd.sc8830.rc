@@ -6,5 +6,7 @@
 # /dev/dri, /dev/snd, /dev/input, binder and rtc are in the stock ueventd.rc
 
 /dev/ion                  0666   system     system
+/dev/ttyS3                0660   gps        system
+/dev/video*               0660   system     camera
 /dev/sprd_vsp             0660   mediacodec mediacodec
 /dev/iio:device*          0660   system     system

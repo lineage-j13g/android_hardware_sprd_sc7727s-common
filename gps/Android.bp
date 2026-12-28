@@ -1,0 +1,17 @@
+// Copyright (C) 2026 The LineageOS Project
+//
+// SPDX-License-Identifier: Apache-2.0
+
+// Named after a library that Broadcom's GPS files ask for and Android no
+// longer has.  Being on their list, it needs neither LD_PRELOAD nor changes to
+// those files.
+cc_library_shared {
+    name: "libstlport",
+    vendor: true,
+    srcs: ["compat.cpp"],
+    cflags: [
+        "-Wall",
+        "-Werror",
+        "-Wextra",
+    ],
+}

@@ -150,7 +150,12 @@ int deviceAlloc(alloc_device_t* dev, int width, int height, int format, int usag
     int fd = -1;
     int err;
 
-    if (width <= 0 || height <= 0 || width > 4096 * 64 || height > 4096) return -EINVAL;
+    /* the cameras deliver YUV; everybody asks the handle what is inside */
+    if (format == HAL_PIXEL_FORMAT_IMPLEMENTATION_DEFINED && (usage & GRALLOC_USAGE_HW_CAMERA_WRITE))
+        format = HAL_PIXEL_FORMAT_YCbCr_420_888;
+    /* a BLOB is a line with one byte per point: a photo has some millions */
+    int widest = format == HAL_PIXEL_FORMAT_BLOB ? 64 << 20 : 4096;
+    if (width <= 0 || height <= 0 || width > widest || height > 4096) return -EINVAL;
     err = getLayout(width, height, format, &layout);
     if (err) {
         ALOGE("format %#x is not supported", format);
