@@ -37,6 +37,8 @@ In the phone's tree: `include hardware/sprd/sc7727s-common/BoardConfigCommon.mk`
 * Closed files belong in the vendor tree.
 * Imported code keeps its licence and gets a `SOURCE` file: origin, commit, our changes.
 * Android 9's own `libdrm`, `drm_hwcomposer` and `mesa3d` must be removed in the local manifest; `j13g.xml` in the phone's tree does that.
+* The kernel offers Android its shared storage as `esdfs`; `ro.sys.sdcardfs=false` tells Android so.
+* There is no vendor Wi-Fi HAL: without one in `manifest.xml`, Android talks to `wificond` and wpa_supplicant directly.
 * **Do not sync the old `android_hardware_sprd` next to this repository.** Its modules have the same names.
 
 The plan is in `android_device_samsung_j13g`, branch `lineage-16.0-4.19-plan`.

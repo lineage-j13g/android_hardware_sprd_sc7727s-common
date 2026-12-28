@@ -41,7 +41,7 @@ constexpr unsigned int kChannels = 2;
 constexpr unsigned int kOutRate = 48000;
 /* the hardware counts in blocks of 160 */
 constexpr unsigned int kOutPeriod = 960;
-constexpr unsigned int kOutPeriods = 4;
+constexpr unsigned int kOutPeriods = 8;     /* 160 ms: the CPUs can be busy */
 constexpr unsigned int kInPeriods = 4;
 constexpr unsigned int kInRates[] = {8000, 16000, 32000, 48000};
 

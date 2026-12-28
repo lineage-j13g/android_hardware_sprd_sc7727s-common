@@ -9,11 +9,14 @@
  *
  *   haltest screen           colours, one layer over another, a YUV layer
  *   haltest images           gives the GPU a buffer of each format
+ *   haltest gpumemory        takes 48 MB for the GPU while files fill the rest
  *   haltest sound [out]      a tone of 440 Hz, 2 seconds
  *   haltest record           2 seconds from the microphone, prints the level
  *   haltest sensors          both sensors for 3 seconds
  *   haltest light            brightness up and down
  *   haltest vibrator         300 ms
+ *   haltest wifi NAME KEY    joins a network through wpa_supplicant's HAL
+ *   haltest hotspot IF       starts the hotspot "haltest", key "haltest123"
  *   haltest codecs           starts and stops the H.264 decoder
  *   haltest permissions      stands in for Java's permission service, which
  *                            sound asks, on a system without Java
@@ -21,6 +24,7 @@
 
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -29,9 +33,14 @@
 #define EGL_EGLEXT_PROTOTYPES
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
+#include <GLES2/gl2.h>
 #include <android/hardware/light/2.0/ILight.h>
 #include <android/hardware/sensors/1.0/ISensors.h>
 #include <android/hardware/vibrator/1.0/IVibrator.h>
+#include <android/hardware/wifi/hostapd/1.0/IHostapd.h>
+#include <android/hardware/wifi/supplicant/1.1/ISupplicant.h>
+#include <android/hardware/wifi/supplicant/1.0/ISupplicantStaIface.h>
+#include <android/hardware/wifi/supplicant/1.0/ISupplicantStaNetwork.h>
 #include <binder/IPCThreadState.h>
 #include <binder/IPermissionController.h>
 #include <binder/IServiceManager.h>
@@ -185,6 +194,40 @@ int testImages() {
     return bad;
 }
 
+int testGpuMemory() {
+    static const EGLint kConfig[] = {EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_RENDERABLE_TYPE,
+                                     EGL_OPENGL_ES2_BIT, EGL_NONE};
+    static const EGLint kContext[] = {EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE};
+    static const EGLint kSurface[] = {EGL_WIDTH, 16, EGL_HEIGHT, 16, EGL_NONE};
+    EGLDisplay display = eglGetDisplay(EGL_DEFAULT_DISPLAY);
+    EGLConfig config;
+    EGLint found = 0;
+    std::vector<uint32_t> pixels(512 * 512, 0xff00ff00);
+
+    if (!eglInitialize(display, nullptr, nullptr) ||
+        !eglChooseConfig(display, kConfig, &config, 1, &found) || !found)
+        return result("start EGL", false);
+    EGLSurface surface = eglCreatePbufferSurface(display, config, kSurface);
+    EGLContext context = eglCreateContext(display, config, EGL_NO_CONTEXT, kContext);
+    if (!eglMakeCurrent(display, surface, surface, context)) return result("use EGL", false);
+    if (system("dd if=/dev/block/mmcblk0 of=/dev/null bs=1048576 count=600 2>/dev/null"))
+        printf("the internal storage could not be read\n");
+    system("grep -E 'MemFree|^Cached' /proc/meminfo");
+    for (int i = 0; i < 48; i++) {
+        GLuint texture;
+        glGenTextures(1, &texture);
+        glBindTexture(GL_TEXTURE_2D, texture);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 512, 512, 0, GL_RGBA, GL_UNSIGNED_BYTE,
+                     pixels.data());
+        GLenum error = glGetError();
+        if (error) {
+            printf("texture %d: error %#x\n", i, error);
+            return result("48 textures of 1 MB", false);
+        }
+    }
+    return result("48 textures of 1 MB", true);
+}
+
 /* ---- sound ---- */
 
 constexpr int kRate = 48000;
@@ -300,6 +343,66 @@ int testVibrator() {
     return result("vibrate", ok);
 }
 
+int testWifi(const char* name, const char* key) {
+    using namespace hardware::wifi::supplicant::V1_0;
+    using ISupplicant11 = hardware::wifi::supplicant::V1_1::ISupplicant;
+    sp<ISupplicant11> hal = ISupplicant11::getService();
+    sp<ISupplicantStaIface> iface;
+    sp<ISupplicantStaNetwork> network;
+    int bad = 0;
+
+    if (hal == nullptr) return result("find wpa_supplicant's HAL", false);
+    hal->addInterface({IfaceType::STA, "wlan0"}, [&](const auto& status, const auto& i) {
+        printf("status %d %s\n", (int)status.code, status.debugMessage.c_str());
+        if (status.code == SupplicantStatusCode::SUCCESS) iface = ISupplicantStaIface::castFrom(i);
+    });
+    if (iface == nullptr) return result("add wlan0", false);
+    iface->addNetwork([&](const auto&, const auto& n) {
+        if (n != nullptr) network = ISupplicantStaNetwork::castFrom(n);
+    });
+    if (network == nullptr) return result("add a network", false);
+    auto ok = [&](const char* what, const hardware::Return<void>&, SupplicantStatusCode code) {
+        bad += result(what, code == SupplicantStatusCode::SUCCESS);
+    };
+    SupplicantStatusCode code = SupplicantStatusCode::FAILURE_UNKNOWN;
+    auto keep = [&](const auto& status) { code = status.code; };
+    hidl_vec<uint8_t> ssid(std::vector<uint8_t>(name, name + strlen(name)));
+    ok("name", network->setSsid(ssid, keep), code);
+    ok("key", network->setPskPassphrase(key, keep), code);
+    ok("select", network->select(keep), code);
+    char state[32] = "";
+    for (int i = 0; i < 30 && strncmp(state, "up", 2); i++) {
+        sleep(1);
+        FILE* f = fopen("/sys/class/net/wlan0/operstate", "r");
+        if (!f) break;
+        if (!fgets(state, sizeof(state), f)) state[0] = 0;
+        fclose(f);
+    }
+    return bad + result("joined", !strncmp(state, "up", 2));
+}
+
+int testHotspot(const char* interface) {
+    using namespace hardware::wifi::hostapd::V1_0;
+    static const char kName[] = "haltest";
+    sp<IHostapd> hal = IHostapd::getService();
+    if (hal == nullptr) return result("find hostapd's HAL", false);
+    IHostapd::IfaceParams params = {};
+    params.ifaceName = interface;
+    params.hwModeParams.enable80211N = true;
+    params.channelParams.band = IHostapd::Band::BAND_2_4_GHZ;
+    params.channelParams.channel = 6;
+    IHostapd::NetworkParams net = {};
+    net.ssid = std::vector<uint8_t>(kName, kName + strlen(kName));
+    net.encryptionType = IHostapd::EncryptionType::WPA2;
+    net.pskPassphrase = "haltest123";
+    bool ok = false;
+    hal->addAccessPoint(params, net, [&](const auto& status) {
+        ok = status.code == HostapdStatusCode::SUCCESS;
+        printf("status %d %s\n", (int)status.code, status.debugMessage.c_str());
+    });
+    return result("start the hotspot", ok);
+}
+
 int testCodecs() {
     sp<ALooper> looper = new ALooper;
     looper->start();
@@ -348,13 +451,16 @@ int main(int argc, char** argv) {
     ProcessState::self()->startThreadPool();
     if (what == "screen") return testScreen();
     if (what == "images") return testImages();
+    if (what == "gpumemory") return testGpuMemory();
     if (what == "sound") return testSound(argc > 2 ? strtol(argv[2], nullptr, 0) : 0);
     if (what == "record") return testRecord();
     if (what == "sensors") return testSensors();
     if (what == "light") return testLight();
     if (what == "vibrator") return testVibrator();
+    if (what == "wifi" && argc > 3) return testWifi(argv[2], argv[3]);
+    if (what == "hotspot" && argc > 2) return testHotspot(argv[2]);
     if (what == "codecs") return testCodecs();
     if (what == "permissions") return standIn();
-    fprintf(stderr, "screen, images, sound, record, sensors, light, vibrator or codecs\n");
+    fprintf(stderr, "see haltest.cpp for what to test\n");
     return 2;
 }

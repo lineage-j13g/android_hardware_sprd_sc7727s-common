@@ -72,7 +72,6 @@ PRODUCT_COPY_FILES += \
 
 # Wi-Fi and hotspot, through nl80211 only
 PRODUCT_PACKAGES += \
-    android.hardware.wifi@1.0-service \
     hostapd \
     macaddr.sc8830 \
     wificond \
@@ -129,3 +128,7 @@ PRODUCT_PROPERTY_OVERRIDES += \
 # USB accessories.  Features that need a HAL come together with the HAL.
 PRODUCT_COPY_FILES += \
     frameworks/native/data/etc/android.hardware.usb.accessory.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.hardware.usb.accessory.xml
+
+# Shared storage: the kernel has sdcardfs in the variant that is called esdfs
+PRODUCT_PROPERTY_OVERRIDES += \
+    ro.sys.sdcardfs=false
