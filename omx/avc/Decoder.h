@@ -136,6 +136,7 @@ class Decoder {
     PicturePtr mCurrent;
     SliceHeader mSlice;             /* the latest of the current picture */
     uint32_t mSlices = 0;
+    bool mFinished = false;         /* mSlice is of a picture that is complete */
     std::vector<bool> mDone;        /* macroblocks */
     uint32_t mDoneCount = 0;
     int mChipErrors = 0;

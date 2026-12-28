@@ -34,7 +34,10 @@ Result Decoder::decode(const uint8_t* unit, size_t size, uint64_t time) {
     if (type >= 2 && type <= 4) return kUnsupported;    /* slices in parts */
 
     /* all of these stand between pictures */
-    if (type >= 6 && type <= 11) finishPicture();
+    if (type >= 6 && type <= 11) {
+        finishPicture();
+        mFinished = false;
+    }
     if (type == kUnitSps) return mHeaders.readSps(unit, size);
     if (type == kUnitPps) return mHeaders.readPps(unit, size);
     return kOk;
@@ -55,6 +58,7 @@ void Decoder::drain() {
 
 void Decoder::forget() {
     mCurrent.reset();
+    mFinished = false;
     mKept.clear();
     mShown.clear();
     mNeedsKey = true;
@@ -69,6 +73,8 @@ Result Decoder::decodeSlice(const uint8_t* unit, size_t size, uint64_t time) {
     if (result != kOk) return result;
     if (slice.redundant) return kOk;
     if (mCurrent && slice.startsPictureAfter(mSlice)) finishPicture();
+    /* sent twice, or the chip said too early that all was there */
+    if (mFinished && slice.firstMb && !slice.startsPictureAfter(mSlice)) return kOk;
     if (!mCurrent) {
         if (mNeedsKey && !slice.idr && (slice.type != SliceHeader::kI || !slice.refIdc))
             return kOk;
@@ -219,6 +225,7 @@ Result Decoder::startPicture(const SliceHeader& slice, uint64_t time) {
     if (!picture->frame) return kNoMemory;
 
     mCurrent = picture;
+    mFinished = false;
     mSlices = 0;
     mDone.assign(mSps->mbs(), false);
     mDoneCount = 0;
@@ -346,6 +353,7 @@ void Decoder::finishPicture() {
         }
     }
     mCurrent.reset();
+    mFinished = true;
     clean();
     if (picture->waiting && picture->poc < mLastShownPoc && mReorder < mRoom) mReorder++;
     keep(picture);
