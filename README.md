@@ -4,7 +4,7 @@ Android 9 (LineageOS 16.0) support for phones with the Spreadtrum SC7727S that r
 
 **Status: starts on the phone.** The first build reached the setup wizard on a SM-J100H, with picture and sound. What failed there (crashing apps, Wi-Fi, storage) is fixed since, but not tried on the phone again.
 
-The native half of Android 9 (everything but Java) also runs in an emulator of the phone. Tried only there so far: headset with microphone and buttons, both cameras (preview, photo, zoom, video, autofocus, light), hotspot, and the GPS software up to its first words to the receiver.
+The native half of Android 9 (everything but Java) also runs in an emulator of the phone. Tried only there so far: headset with microphone and buttons, both cameras (preview, photo, zoom, video, autofocus, light), hotspot, the GPS software up to its first words to the receiver, and the open H.264 decoder with a clip that the emulator's simple codec can do.
 
 | Folder | Content |
 |---|---|
@@ -17,14 +17,15 @@ The native half of Android 9 (everything but Java) also runs in an emulator of t
 | `gralloc/` | `gralloc.sc8830`: buffers from ION, contiguous where the screen or the codec needs it |
 | `audio/` | `audio.primary.sc8830` for the ALSA card |
 | `camera/` | `camera.sc8830`: camera HAL 3 on V4L2; the CPU converts, scales and makes the JPEGs. Autofocus is the sensor's own, the lamp the LED `torch` |
-| `gps/` | what Broadcom's closed GPS daemon misses in Android 9, and its service file |
+| `gps/` | `hal/`: `gps.sc8830`, talks to Broadcom's closed daemon `gpsd`; `agps/`: lets `gpsd` talk to a modem; `compat/`: what `gpsd` misses in Android 9 |
 | `lights/` | backlight |
 | `sensors/` | `sensors.sc8830`: accelerometer and proximity through IIO |
 | `macaddr/` | gives Wi-Fi the phone's own address |
 | `wifi/` | settings for wpa_supplicant |
 | `bpf/` | traffic counters for netd that Linux 4.19 accepts |
-| `tests/` | `sc8830_haltest`: uses each part the way Android does, without Java |
-| `omx/` | `libstagefrighthw`: H.264 decoder up to 720p, on Spreadtrum's closed library from the vendor tree |
+| `tests/` | `sc8830_haltest`: uses each part the way Android does, without Java; `avc/`, `gps/`: tests for a PC |
+| `omx/` | `libstagefrighthw`: H.264 decoder up to 720p, programs the codec chip itself |
+| `docs/` | how the codec chip and `gpsd` work, which closed files are gone and which are left |
 
 Not there: calls, FM radio, video encoding in hardware. The cameras have no exposure settings and no continuous autofocus, and preview and video end at 640x480. The "flash" is the lamp at its steady 100 mA, which reaches less far than the short bright pulse of the stock software.
 

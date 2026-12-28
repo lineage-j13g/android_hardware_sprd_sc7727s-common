@@ -112,11 +112,13 @@ PRODUCT_PACKAGES += \
     android.hardware.camera.provider@2.4-service \
     camera.sc8830
 
-# GPS, with Broadcom's closed daemon from the phone's vendor tree.  The phone's
-# tree brings gps.xml.
+# GPS.  Broadcom's closed daemon comes from the phone's vendor tree, gps.xml from
+# the phone's own; the rest is in gps/.
 PRODUCT_PACKAGES += \
     android.hardware.gnss@1.0-impl \
     android.hardware.gnss@1.0-service \
+    gps.sc8830 \
+    libsprd_agps_agent \
     libstlport
 
 PRODUCT_COPY_FILES += \

@@ -2,13 +2,13 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 """Runs Spreadtrum's closed decoder on the model.  You need the file from the
-firmware of your own phone (libomx_avcdec_hw_sprd.so) and the Python packages
+firmware of your own phone (libomx_avcdec_hw_sprd.so in the folder $CLOSED) and the Python packages
 unicorn and pyelftools."""
 import os,struct,sys
 from unicorn import *; from unicorn.arm_const import *
 from elftools.elf.elffile import ELFFile
 from chip import *
-LIB=os.environ.get('CLOSED','libomx_avcdec_hw_sprd.so')
+LIB=os.path.join(os.environ.get('CLOSED','.'),'libomx_avcdec_hw_sprd.so')
 BASE=0x10000000; HEAP=0x20000000; STACK=0x30000000; STUB=0x40000000; IO=0x50000000; DMA=0x80000000
 class Closed:
     def __init__(s,verbose=0):

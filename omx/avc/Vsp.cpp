@@ -67,6 +67,7 @@ enum Register : uint32_t {
     kBitsSize = 0x8000,
     kBitsOffset = 0x8004,
     kBitsCommand = 0x8008,
+    kBitsValue = 0x8010,
     kBitsPosition = 0x8014,
     kBitsState = 0x8018,            /* bit 27: busy; bits 2 and 3: stopped */
     kBitsFound = 0x801c,            /* bit 2: end of the search */
@@ -200,6 +201,9 @@ bool Slice::skipHeader() {
         uint32_t count = std::min<size_t>(left, 16);
 
         if (!poll(kBitsReady, 1, 1)) return false;
+        /* look, then go on: always both */
+        p.write(kBitsCommand, count << 24);
+        p.read(kBitsValue);
         p.write(kBitsCommand, count << 24 | 1);
         left -= count;
     }

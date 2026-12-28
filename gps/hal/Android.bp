@@ -1,0 +1,38 @@
+// Copyright (C) 2026 The LineageOS Project
+//
+// SPDX-License-Identifier: Apache-2.0
+
+cc_defaults {
+    name: "gps_sc8830_defaults",
+    vendor: true,
+    srcs: [
+        "Daemon.cpp",
+        "Message.cpp",
+        "gps.cpp",
+    ],
+    cflags: [
+        "-DLOG_TAG=\"gps-sc8830\"",
+        "-Wall",
+        "-Werror",
+        "-Wextra",
+    ],
+    cppflags: ["-fvisibility=hidden"],
+    header_libs: ["libhardware_headers"],
+    shared_libs: ["liblog"],
+    // Broadcom's daemon exists only for 32 bits, and so do its structures
+    compile_multilib: "32",
+}
+
+cc_library_shared {
+    name: "gps.sc8830",
+    defaults: ["gps_sc8830_defaults"],
+    relative_install_path: "hw",
+}
+
+// For tests/gps on a PC: brings its C++ library along
+cc_library_shared {
+    name: "gps.sc8830.test",
+    defaults: ["gps_sc8830_defaults"],
+    stl: "libc++_static",
+    pack_relocations: false,
+}

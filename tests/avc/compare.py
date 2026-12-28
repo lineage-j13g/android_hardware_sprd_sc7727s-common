@@ -3,7 +3,7 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 """compare.py FILE.264...: what the closed and the open decoder tell the chip,
-slice by slice.  CLOSED=... says where the closed library is."""
+slice by slice.  The folder $CLOSED holds the closed library."""
 import sys,glob,os,time
 from collections import Counter
 from theirs import *; from streams import *; import ours

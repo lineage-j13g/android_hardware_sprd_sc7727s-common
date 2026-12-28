@@ -1,0 +1,18 @@
+// Copyright (C) 2026 The LineageOS Project
+//
+// SPDX-License-Identifier: Apache-2.0
+
+// The name is on the list of libraries that Broadcom's gpsd asks for
+cc_library_shared {
+    name: "libsprd_agps_agent",
+    vendor: true,
+    srcs: ["agent.cpp"],
+    cflags: [
+        "-DLOG_TAG=\"agps-agent\"",
+        "-Wall",
+        "-Werror",
+        "-Wextra",
+    ],
+    cppflags: ["-fvisibility=hidden"],
+    shared_libs: ["liblog"],
+}

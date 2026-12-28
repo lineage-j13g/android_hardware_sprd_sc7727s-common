@@ -2,9 +2,8 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-// Named after a library that Broadcom's GPS files ask for and Android no
-// longer has.  Being on their list, it needs neither LD_PRELOAD nor changes to
-// those files.
+// Named after a library that Broadcom's gpsd asks for and Android no longer
+// has.  Being on its list, it needs neither LD_PRELOAD nor changes to gpsd.
 cc_library_shared {
     name: "libstlport",
     vendor: true,
