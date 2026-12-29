@@ -16,6 +16,12 @@
 
 Baseline, Main and High profile, up to 1280x720 in Android (the chip's registers allow more, but memory for it is short). Not: interlaced video, more than 8 bits, other color formats than 4:2:0, groups of slices (FMO), slices in parts. The chip has no way to do these, or none is known. The decoder reports an error for them.
 
+## Where the pictures go
+
+An app gets them as planes in memory, or in the buffers of a window. Every player has a window. For it, the component has three of Android's additions to OpenMAX (`enableAndroidNativeBuffers`, `getAndroidNativeBufferUsage`, `storeANWBufferInMetadata`): each output header then names a buffer of the window, and the picture is copied there as NV12, the layout that the cameras use too. The display can show it without the GPU.
+
+Until 2026-12-29 this was missing, and Android did not start the decoder for players: there was sound without a picture.
+
 ## What it does differently from the closed one
 
 * A picture of which parts are lost or damaged gets these parts from the picture before. The old one waited for the next key picture.
@@ -30,7 +36,7 @@ Baseline, Main and High profile, up to 1280x720 in Android (the chip's registers
 | order of the pictures against ffmpeg | the same in all streams that the chip can do |
 | damaged streams and a failing chip, with the address and undefined behavior sanitizers | over 10000 without an error |
 | `damage.py`: lost part of a picture | filled from the one before |
-| Android 9 in the emulator, against the software decoder | a clip of 22 pictures the same; also after a jump and with a change of size |
+| Android 9 in the emulator, against the software decoder | a clip of 22 pictures the same, in memory and in a window; also after a jump and with a change of size |
 | the phone | **not yet** |
 
 The registers were compared, not the pictures, as the chip exists only in the phone. That the same registers give the right pictures there is known from the closed library: with our kernel driver it decoded a clip of 90 pictures without a difference.

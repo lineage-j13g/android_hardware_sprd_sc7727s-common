@@ -26,14 +26,17 @@ cc_library_shared {
     ],
     include_dirs: [
         "frameworks/av/media/libstagefright/include",
+        "frameworks/native/headers/media_plugin",
         "frameworks/native/include/media/openmax",
     ],
+    header_libs: ["libnativebase_headers"],
     shared_libs: [
         "libcutils",
         "libion",
         "liblog",
         "libstagefright_foundation",
         "libstagefright_omx",
+        "libui",
         "libutils",
     ],
     compile_multilib: "32",
