@@ -13,13 +13,15 @@
  *   haltest sound [out]      a tone of 440 Hz, 2 seconds
  *   haltest record [RATE [CHANNELS [FILE]]]
  *                            3 seconds from the microphone, prints the level
- *   haltest clicks           short sounds with breaks of up to 5 seconds
  *   haltest yuv              the GPU reads YUV buffers; the emulator cannot
  *   haltest sensors          both sensors for 3 seconds
  *   haltest light            brightness up and down
  *   haltest vibrator         300 ms
  *   haltest wifi NAME KEY    joins a network through wpa_supplicant's HAL
  *   haltest hotspot IF       starts the hotspot "haltest", key "haltest123"
+ *   haltest clicks [FILE]    short sounds; with FILE recorded by the microphone
+ *   haltest usb [own]        switches through what USB can do; "own": in the
+ *                            emulator, which then is its own computer
  *   haltest codecs           starts and stops the H.264 decoder
  *   haltest video FILE...    decodes .264 files with the codec and in software
  *   haltest chip FILE        looks for the reason of wrong pictures from the codec
@@ -40,6 +42,8 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
+#include <thread>
 #include <vector>
 
 #define EGL_EGLEXT_PROTOTYPES
@@ -80,6 +84,7 @@
 #include "camera.h"
 #include "gps.h"
 #include "video.h"
+#include "usb.h"
 
 using namespace android;
 using hardware::hidl_vec;
@@ -317,26 +322,134 @@ int testRecord(uint32_t rate, int channels, const char* file) {
     return result("record", done == size);
 }
 
-/* short sounds as from the keyboard, with longer and longer breaks */
+/* short sounds as from the keyboard */
+class Player {
+  public:
+    explicit Player(const std::vector<int16_t>& sound) {
+        sp<MemoryHeapBase> heap = new MemoryHeapBase(sound.size() * 2);
+        mMemory = new MemoryBase(heap, 0, sound.size() * 2);
+        memcpy(mMemory->pointer(), sound.data(), sound.size() * 2);
+        mLength = sound.size() * 1000 / kRate;
+        AudioSystem::initStreamVolume(AUDIO_STREAM_MUSIC, 0, 15);
+        AudioSystem::setStreamVolumeIndex(AUDIO_STREAM_MUSIC, 15, AUDIO_DEVICE_OUT_DEFAULT);
+    }
+    /* the next one can start "every" ms later */
+    bool play(int count, int every) {
+        std::vector<sp<AudioTrack>> tracks;
+        for (int i = 0; i < count; i++) {
+            sp<AudioTrack> track = new AudioTrack(AUDIO_STREAM_MUSIC, kRate,
+                                                  AUDIO_FORMAT_PCM_16_BIT,
+                                                  AUDIO_CHANNEL_OUT_MONO, mMemory);
+            if (track->initCheck() != OK) return false;
+            track->start();
+            tracks.push_back(track);
+            if (tracks.size() > 4) tracks.erase(tracks.begin());
+            usleep(every * 1000);
+        }
+        usleep((mLength + 300) * 1000);
+        return true;
+    }
+
+  private:
+    sp<IMemory> mMemory;
+    int mLength;
+};
+
+std::vector<int16_t> tone(int ms, int hz) {
+    std::vector<int16_t> sound(kRate / 1000 * ms);
+    const size_t edge = kRate / 1000;
+    for (size_t i = 0; i < sound.size(); i++) {
+        const float loud = std::min(1.0f, std::min(i, sound.size() - i) / float(edge));
+        sound[i] = (int16_t)(12000 * loud * sin(2 * M_PI * hz * i / kRate));
+    }
+    return sound;
+}
+
 int testClicks() {
-    std::vector<int16_t> click(kRate / 50);         /* 20 ms */
-    for (size_t i = 0; i < click.size(); i++)
-        click[i] = (int16_t)(12000 * sin(2 * M_PI * 1000 * i / kRate));
-    sp<MemoryHeapBase> heap = new MemoryHeapBase(click.size() * 2);
-    sp<IMemory> memory = new MemoryBase(heap, 0, click.size() * 2);
-    memcpy(memory->pointer(), click.data(), click.size() * 2);
-    AudioSystem::initStreamVolume(AUDIO_STREAM_MUSIC, 0, 15);
-    AudioSystem::setStreamVolumeIndex(AUDIO_STREAM_MUSIC, 15, AUDIO_DEVICE_OUT_DEFAULT);
+    Player player(tone(20, 1000));
     for (int wait : {0, 100, 200, 500, 1000, 2000, 4000, 5000, 100, 100, 100}) {
         usleep(wait * 1000);
-        sp<AudioTrack> track = new AudioTrack(AUDIO_STREAM_MUSIC, kRate, AUDIO_FORMAT_PCM_16_BIT,
-                                              AUDIO_CHANNEL_OUT_MONO, memory);
-        if (track->initCheck() != OK) return result("open an output", false);
-        track->start();
-        usleep(300000);
-        track->stop();
+        if (!player.play(1, 0)) return result("open an output", false);
     }
     return result("clicks", true);
+}
+
+/* keeps the memory and both processors busy */
+class Load {
+  public:
+    Load() {
+        for (std::thread& t : mThreads)
+            t = std::thread([this]() {
+                std::vector<char> from(4 << 20, 1), to(4 << 20);
+                while (!mStop) memcpy(to.data(), from.data(), from.size());
+            });
+    }
+    ~Load() {
+        mStop = true;
+        for (std::thread& t : mThreads) t.join();
+    }
+
+  private:
+    std::atomic<bool> mStop{false};
+    std::thread mThreads[2];
+};
+
+/*
+ * Plays clicks and tones in several situations and records them with the
+ * microphone: what the loudspeaker really does with them.  The order is in
+ * tests/clicks.py, which looks at the file.
+ */
+int testClicksHeard(const char* file) {
+    constexpr int kSeconds = 60;
+    std::vector<int16_t> heard(kRate * kSeconds);
+    std::atomic<size_t> count{0};
+    std::atomic<bool> stop{false};
+    sp<AudioRecord> record = new AudioRecord(AUDIO_SOURCE_MIC, kRate, AUDIO_FORMAT_PCM_16_BIT,
+                                             AUDIO_CHANNEL_IN_MONO, String16("haltest"));
+    if (record->initCheck() != OK || record->start() != OK) return result("open an input", false);
+    std::thread recorder([&]() {
+        while (!stop && count + kRate / 10 <= heard.size()) {
+            const ssize_t done = record->read(&heard[count], kRate / 10 * 2);
+            if (done <= 0) break;
+            count += done / 2;
+        }
+    });
+    auto mark = [&](const char* what) {
+        printf("%.2f %s\n", count / float(kRate), what);
+        fflush(stdout);
+    };
+    bool ok = true;
+    usleep(1000000);
+    {
+        Player click(tone(20, 1000)), high(tone(4, 3000)), steady(tone(1500, 1000));
+        mark("clicks");
+        ok &= click.play(5, 700);
+        mark("short");
+        ok &= high.play(5, 700);
+        mark("fast");
+        ok &= click.play(12, 120);
+        mark("tone");
+        ok &= steady.play(1, 1500);
+        {
+            Load load;
+            usleep(300000);
+            mark("clicks-load");
+            ok &= click.play(5, 700);
+            mark("tone-load");
+            ok &= steady.play(1, 1500);
+        }
+        usleep(18000000);               /* longer than the output stays on */
+        mark("clicks-standby");
+        ok &= click.play(4, 700);
+    }
+    mark("end");
+    stop = true;
+    recorder.join();
+    record->stop();
+    FILE* f = fopen(file, "wb");
+    ok &= f && fwrite(heard.data(), 2, count, f) == count;
+    if (f) fclose(f);
+    return result("clicks played and recorded", ok);
 }
 
 /* What the GPU sees in a YUV buffer that the CPU has written */
@@ -675,7 +788,7 @@ int main(int argc, char** argv) {
     if (what == "record")
         return testRecord(argc > 2 ? atoi(argv[2]) : kRate, argc > 3 ? atoi(argv[3]) : 1,
                           argc > 4 ? argv[4] : nullptr);
-    if (what == "clicks") return testClicks();
+    if (what == "clicks") return argc > 2 ? testClicksHeard(argv[2]) : testClicks();
     if (what == "yuv") return testYuv();
     if (what == "sensors") return testSensors();
     if (what == "light") return testLight();
@@ -695,6 +808,7 @@ int main(int argc, char** argv) {
                          argc > 7 ? atoi(argv[7]) : 0);
     if (what == "torch" && argc > 3) return testTorch(atoi(argv[2]), atoi(argv[3]));
     if (what == "gps" && argc > 2) return testGps(atoi(argv[2]));
+    if (what == "usb") return testUsb(argc > 2);
     if (what == "permissions") return standIn();
     fprintf(stderr, "see haltest.cpp for what to test\n");
     return 2;

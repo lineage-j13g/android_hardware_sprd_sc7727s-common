@@ -11,6 +11,7 @@ cc_binary {
         "chip.cpp",
         "gps.cpp",
         "haltest.cpp",
+        "usb.cpp",
         "video.cpp",
     ],
     cflags: [
@@ -32,6 +33,7 @@ cc_binary {
         "libaudioclient",
         "libbinder",
         "libcamera_client",
+        "libcutils",
         "libgui",
         "libhidlbase",
         "libhidltransport",
@@ -39,6 +41,7 @@ cc_binary {
         "liblog",
         "libmedia",
         "libmedia_omx",
+        "libmtp",
         "libstagefright",
         "libstagefright_foundation",
         "libui",
