@@ -16,6 +16,7 @@
  */
 
 #include <errno.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -27,6 +28,7 @@
 #include <vector>
 
 #include <audio_route/audio_route.h>
+#include <cutils/properties.h>
 #include <cutils/str_parms.h>
 #include <hardware/audio.h>
 #include <hardware/hardware.h>
@@ -42,6 +44,9 @@ constexpr unsigned int kOutRate = 48000;
 /* the hardware counts in blocks of 160 */
 constexpr unsigned int kOutPeriod = 960;
 constexpr unsigned int kOutPeriods = 8;     /* 160 ms: the CPUs can be busy */
+/* silence in front: the amplifier needs a moment, and a short click must not
+ * be over before the next data comes */
+constexpr unsigned int kOutLead = 2;
 constexpr unsigned int kInPeriods = 4;
 constexpr unsigned int kInRates[] = {8000, 16000, 32000, 48000};
 
@@ -59,6 +64,49 @@ const Route kOutRoutes[] = {
 const Route kInRoutes[] = {
     {AUDIO_DEVICE_IN_BUILTIN_MIC & ~AUDIO_DEVICE_BIT_IN, "main-mic"},
     {AUDIO_DEVICE_IN_WIRED_HEADSET & ~AUDIO_DEVICE_BIT_IN, "headset-mic"},
+};
+
+/*
+ * The microphone gives a small signal on top of a constant offset.  This takes
+ * away the offset and everything else below some 80 Hz, and makes the rest
+ * louder.  Loud sounds get less of that, so that they are not cut off.
+ */
+class MicGain {
+  public:
+    void start(unsigned int rate) {
+        mWanted = mGain = powf(10, property_get_int32("persist.vendor.audio.mic_gain", 18) / 20.0f);
+        mKeep = 1 - 2 * float(M_PI) * 80 / rate;
+        mBack = 1 / (0.5f * rate);
+        for (Channel& c : mChannels) c = {};
+        mFirst = true;
+    }
+
+    void run(int16_t* samples, size_t frames, unsigned int channels) {
+        for (; frames; frames--, samples += channels) {
+            float most = 0, value[kChannels];
+
+            for (unsigned int i = 0; i < channels; i++) {
+                Channel& c = mChannels[i];
+                if (mFirst) c.in = samples[i];
+                c.out = samples[i] - c.in + mKeep * c.out;
+                c.in = samples[i];
+                value[i] = c.out;
+                most = std::max(most, fabsf(c.out));
+            }
+            mFirst = false;
+            mGain += (mWanted - mGain) * mBack;
+            if (most * mGain > kLimit) mGain = kLimit / most;
+            for (unsigned int i = 0; i < channels; i++) samples[i] = lrintf(value[i] * mGain);
+        }
+    }
+
+  private:
+    static constexpr float kLimit = 30000;
+    struct Channel {
+        float in, out;
+    } mChannels[kChannels];
+    float mWanted, mGain, mKeep, mBack;
+    bool mFirst;
 };
 
 struct Device {
@@ -80,6 +128,7 @@ struct Out {
     audio_devices_t devices;
     uint64_t written = 0;       /* frames since it was opened */
     uint64_t standbyAt = 0;     /* the same, when it was last closed */
+    unsigned int dropouts = 0;
 };
 
 struct In {
@@ -93,6 +142,7 @@ struct In {
     unsigned int period;
     int64_t frames = 0;
     std::vector<int16_t> buffer;
+    MicGain gain;
 };
 
 /* ---- switches ---- */
@@ -174,7 +224,8 @@ int outOpen(Out* out) {
     config.period_count = kOutPeriods;
     config.format = PCM_FORMAT_S16_LE;
     config.start_threshold = kOutPeriod * 2;
-    out->handle = pcm_open(out->dev->card, kPcm, PCM_OUT | PCM_MONOTONIC, &config);
+    out->handle = pcm_open(out->dev->card, kPcm, PCM_OUT | PCM_MONOTONIC | PCM_NORESTART,
+                           &config);
     if (out->handle && pcm_is_ready(out->handle)) return 0;
     ALOGE("cannot open the output: %s", out->handle ? pcm_get_error(out->handle) : "no memory");
     if (out->handle) pcm_close(out->handle);
@@ -192,15 +243,34 @@ int outStandby(audio_stream* stream) {
     return 0;
 }
 
+int outLead(Out* out) {
+    static const int16_t silence[kOutPeriod * kOutLead * kChannels] = {};
+
+    return pcm_write(out->handle, silence, sizeof(silence));
+}
+
+int outPut(Out* out, const void* data, size_t bytes) {
+    int err = pcm_write(out->handle, data, bytes);
+
+    if (err != -EPIPE) return err;
+    /* it ran dry: nothing came for as long as the whole buffer lasts */
+    ALOGW("dropout %u", ++out->dropouts);
+    err = outLead(out);
+    return err ? err : pcm_write(out->handle, data, bytes);
+}
+
 ssize_t outWrite(audio_stream_out* stream, const void* data, size_t bytes) {
     Out* out = reinterpret_cast<Out*>(stream);
     std::lock_guard<std::mutex> lock(out->mutex);
     size_t frames = bytes / (kChannels * sizeof(int16_t));
     int err = 0;
 
-    if (!out->handle) err = outOpen(out);
+    if (!out->handle) {
+        err = outOpen(out);
+        if (!err) err = outLead(out);
+    }
     if (!err) {
-        err = pcm_write(out->handle, data, bytes);
+        err = outPut(out, data, bytes);
         if (err) {
             ALOGE("write: %s", pcm_get_error(out->handle));
             outClose(out);
@@ -294,7 +364,10 @@ int inOpen(In* in) {
     config.period_count = kInPeriods;
     config.format = PCM_FORMAT_S16_LE;
     in->handle = pcm_open(in->dev->card, kPcm, PCM_IN | PCM_MONOTONIC, &config);
-    if (in->handle && pcm_is_ready(in->handle)) return 0;
+    if (in->handle && pcm_is_ready(in->handle)) {
+        in->gain.start(in->rate);
+        return 0;
+    }
     ALOGE("cannot open the input: %s", in->handle ? pcm_get_error(in->handle) : "no memory");
     if (in->handle) pcm_close(in->handle);
     in->handle = nullptr;
@@ -329,6 +402,7 @@ ssize_t inRead(audio_stream_in* stream, void* data, size_t bytes) {
                            frames * kChannels * sizeof(int16_t));
             for (size_t i = 0; !err && i < frames; i++) to[i] = in->buffer[i * kChannels];
         }
+        if (!err) in->gain.run(to, frames, in->channels);
         if (err) {
             ALOGE("read: %s", pcm_get_error(in->handle));
             inClose(in);

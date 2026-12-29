@@ -48,6 +48,10 @@ PRODUCT_PACKAGES += \
     audio.primary.sc8830 \
     audio.r_submix.default
 
+# Android's default is 3 seconds.  Each time, the amplifier goes off and on again.
+PRODUCT_PROPERTY_OVERRIDES += \
+    ro.audio.flinger_standbytime_ms=15000
+
 PRODUCT_COPY_FILES += \
     $(SC7727S_COMMON)/configs/audio_policy_configuration.xml:$(TARGET_COPY_OUT_VENDOR)/etc/audio_policy_configuration.xml \
     frameworks/av/services/audiopolicy/config/a2dp_audio_policy_configuration.xml:$(TARGET_COPY_OUT_VENDOR)/etc/a2dp_audio_policy_configuration.xml \
