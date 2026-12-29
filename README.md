@@ -4,7 +4,7 @@ Android 9 (LineageOS 16.0) support for phones with the Spreadtrum SC7727S that r
 
 **Status: starts on the phone.** The first build reached the setup wizard on a SM-J100H, with picture and sound. What failed there (crashing apps, Wi-Fi, storage) is fixed since, but not tried on the phone again.
 
-Seen working on the phone with complete Android 9 (2026-12-29): Wi-Fi, Bluetooth, both kinds of storage, photos, video recording, flashlight, sensors, Home key. Not yet, or not known: the open H.264 decoder, a louder microphone, GPS, the headset socket, hotspot.
+Seen working on the phone with complete Android 9 (2026-12-29): Wi-Fi, Bluetooth, both kinds of storage, photos, video recording, flashlight, sensors, Home key. Not yet, or not known: the open H.264 decoder (off for now, wrong pictures above 320x240), a louder microphone, GPS, the headset socket, hotspot.
 
 The native half of Android 9 (everything but Java) also runs in an emulator of the phone, where the rest was tried.
 

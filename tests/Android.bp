@@ -6,7 +6,9 @@
 cc_binary {
     name: "sc8830_haltest",
     srcs: [
+        ":sc8830_avc",
         "camera.cpp",
+        "chip.cpp",
         "gps.cpp",
         "haltest.cpp",
         "video.cpp",
@@ -33,6 +35,7 @@ cc_binary {
         "libgui",
         "libhidlbase",
         "libhidltransport",
+        "libion",
         "liblog",
         "libmedia",
         "libmedia_omx",

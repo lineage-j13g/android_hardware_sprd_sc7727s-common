@@ -25,6 +25,8 @@
 #include <media/stagefright/foundation/AMessage.h>
 #include <utils/SystemClock.h>
 
+#include "chip.h"
+
 using namespace android;
 
 namespace {
@@ -35,6 +37,7 @@ struct Part {
 
 struct Decoded {
     std::vector<uint32_t> sums;
+    Reference* pictures = nullptr;      /* keeps the first ones, if asked */
     int32_t width = 0, height = 0;
     double ms = 0;              /* for one picture */
 };
@@ -91,12 +94,26 @@ uint32_t checksum(const sp<MediaCodecBuffer>& buffer, Decoded* out) {
 
     const uint8_t* data = buffer->data();
     uint32_t sum = 2166136261u;
+    std::vector<uint8_t>* keep = nullptr;
+    if (out->pictures && out->pictures->pictures.size() < 12) {
+        out->pictures->pictures.emplace_back();
+        keep = &out->pictures->pictures.back();
+        out->pictures->width = out->width;
+        out->pictures->height = out->height;
+    }
     if (buffer->size() < static_cast<size_t>(stride * rows * 3 / 2)) return 0;
-    for (int y = t; y <= b; y++) sum = add(sum, data + y * stride + l, out->width);
+    for (int y = t; y <= b; y++) {
+        const uint8_t* row = data + y * stride + l;
+        sum = add(sum, row, out->width);
+        if (keep) keep->insert(keep->end(), row, row + out->width);
+    }
     for (int plane = 0; plane < 2; plane++) {
         const uint8_t* from = data + stride * rows + plane * (stride / 2) * (rows / 2);
-        for (int y = t / 2; y <= b / 2; y++)
-            sum = add(sum, from + y * (stride / 2) + l / 2, out->width / 2);
+        for (int y = t / 2; y <= b / 2; y++) {
+            const uint8_t* row = from + y * (stride / 2) + l / 2;
+            sum = add(sum, row, out->width / 2);
+            if (keep) keep->insert(keep->end(), row, row + out->width / 2);
+        }
     }
     return sum;
 }
@@ -233,6 +250,19 @@ bool decode(const char* name, const std::vector<uint8_t>& data, const std::vecto
 
 }  // namespace
 
+/* what a player gets that only names the format */
+static bool showChoice() {
+    sp<ALooper> looper = new ALooper;
+    looper->start();
+    sp<MediaCodec> codec = MediaCodec::CreateByType(looper, "video/avc", false);
+    AString name;
+    const bool ok = codec != nullptr && codec->getName(&name) == OK;
+    printf("%s for video/avc, Android takes %s\n", ok ? "PASS" : "FAIL", ok ? name.c_str() : "none");
+    if (codec != nullptr) codec->release();
+    looper->stop();
+    return ok;
+}
+
 int testVideo(const char* file) {
     const std::vector<uint8_t> data = load(file);
     const std::vector<Part> parts = split(data);
@@ -243,7 +273,8 @@ int testVideo(const char* file) {
         printf("FAIL %s: nothing to decode\n", name);
         return 1;
     }
-    bool ok = decode("OMX.sprd.h264.decoder", data, parts, false, &chip);
+    bool ok = showChoice();
+    ok &= decode("OMX.sprd.h264.decoder", data, parts, false, &chip);
     ok &= decode("OMX.google.h264.decoder", data, parts, false, &software);
     ok &= decode("OMX.sprd.h264.decoder", data, parts, true, &again);
 
@@ -270,4 +301,19 @@ int testVideo(const char* file) {
     }
     if (first != SIZE_MAX) printf("     the first difference is in picture %zu\n", first);
     return !(ok && jumped);
+}
+
+int testChipWith(const char* file) {
+    const std::vector<uint8_t> data = load(file);
+    Reference right;
+    Decoded software;
+
+    software.pictures = &right;
+    if (!decode("OMX.google.h264.decoder", data, split(data), false, &software) ||
+        right.pictures.empty()) {
+        printf("FAIL %s: nothing to compare with\n", file);
+        return 1;
+    }
+    printf("%s: %dx%d\n", file, right.width, right.height);
+    return testChip(data, right);
 }

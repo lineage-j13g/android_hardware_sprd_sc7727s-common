@@ -37,8 +37,8 @@ Until 2026-12-29 this was missing, and Android did not start the decoder for pla
 | damaged streams and a failing chip, with the address and undefined behavior sanitizers | over 10000 without an error |
 | `damage.py`: lost part of a picture | filled from the one before |
 | Android 9 in the emulator, against the software decoder | a clip of 22 pictures the same, in memory and in a window; also after a jump and with a change of size |
-| the phone | **not yet** |
+| the phone, 2026-12-29 | 320x240 and 354x202: all right. 352x288, 640x368 and 1280x720: **wrong pictures, not the same ones each time**. Cause unknown; `sc8830_haltest chip FILE` decodes in several ways to find it |
 
 The registers were compared, not the pictures, as the chip exists only in the phone. That the same registers give the right pictures there is known from the closed library: with our kernel driver it decoded a clip of 90 pictures without a difference.
 
-`setprop persist.vendor.media.h264_chip false` makes Android use its software decoder.
+Until that is solved, Android uses its software decoder. `setprop persist.vendor.media.h264_chip true` turns the chip on.

@@ -22,6 +22,7 @@
  *   haltest hotspot IF       starts the hotspot "haltest", key "haltest123"
  *   haltest codecs           starts and stops the H.264 decoder
  *   haltest video FILE...    decodes .264 files with the codec and in software
+ *   haltest chip FILE        looks for the reason of wrong pictures from the codec
  *   haltest camera N FILE    preview, FILE.jpg, FILE-small.jpg and FILE.mp4
  *   haltest photo N FILE FOCUS FLASH [X Y]
  *                            FILE.jpg; FOCUS is off, auto or macro, FLASH off,
@@ -283,6 +284,11 @@ int testSound(int device) {
 int testRecord(uint32_t rate, int channels, const char* file) {
     const uint32_t seconds = 3;
     std::vector<int16_t> samples(rate * channels * seconds);
+    /* apps ask this first */
+    size_t least = 0;
+    status_t asked = AudioRecord::getMinFrameCount(&least, rate, AUDIO_FORMAT_PCM_16_BIT,
+                                                   audio_channel_in_mask_from_count(channels));
+    if (asked != OK || least < rate / 100 || least > rate) return result("buffer size", false);
     sp<AudioRecord> record = new AudioRecord(
             AUDIO_SOURCE_MIC, rate, AUDIO_FORMAT_PCM_16_BIT,
             audio_channel_in_mask_from_count(channels), String16("haltest"));
@@ -677,6 +683,7 @@ int main(int argc, char** argv) {
     if (what == "wifi" && argc > 3) return testWifi(argv[2], argv[3]);
     if (what == "hotspot" && argc > 2) return testHotspot(argv[2]);
     if (what == "codecs") return testCodecs();
+    if (what == "chip" && argc > 2) return testChipWith(argv[2]);
     if (what == "video" && argc > 2) {
         int bad = 0;
         for (int i = 2; i < argc; i++) bad += testVideo(argv[i]);

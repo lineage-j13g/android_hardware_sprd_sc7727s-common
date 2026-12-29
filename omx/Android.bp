@@ -2,20 +2,24 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+// The decoder without Android's side, also for the tests
+filegroup {
+    name: "sc8830_avc",
+    srcs: [
+        "DmaBuffer.cpp",
+        "VspDevice.cpp",
+        "avc/*.cpp",
+    ],
+}
+
 // Android's media service loads this library by its name
 cc_library_shared {
     name: "libstagefrighthw",
     vendor: true,
     srcs: [
+        ":sc8830_avc",
         "AvcDecoder.cpp",
-        "DmaBuffer.cpp",
         "Plugin.cpp",
-        "VspDevice.cpp",
-        "avc/Bits.cpp",
-        "avc/Cabac.cpp",
-        "avc/Decoder.cpp",
-        "avc/Headers.cpp",
-        "avc/Vsp.cpp",
     ],
     cflags: [
         "-DLOG_TAG=\"sprd-omx\"",
