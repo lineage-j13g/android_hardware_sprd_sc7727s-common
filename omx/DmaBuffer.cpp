@@ -40,20 +40,31 @@ struct HeapData {
 }  // namespace
 
 DmaPool::DmaPool()
-    : mIon(ion_open()), mVsp(open("/dev/sprd_vsp", O_RDWR | O_CLOEXEC)), mHeaps(0) {
+    : mIon(ion_open()), mVsp(open("/dev/sprd_vsp", O_RDWR | O_CLOEXEC)), mContiguous(0), mScattered(0) {
     HeapData heaps[32] = {};
     int count = 0;
 
     if (mIon < 0 || ion_query_heap_cnt(mIon, &count) || count <= 0 || count > 32 ||
         ion_query_get_heaps(mIon, count, heaps))
         return;
-    for (int i = 0; i < count; i++)
-        if (heaps[i].type == ION_HEAP_TYPE_DMA) mHeaps |= 1U << heaps[i].heap_id;
+    for (int i = 0; i < count; i++) {
+        if (heaps[i].type == ION_HEAP_TYPE_DMA) mContiguous |= 1U << heaps[i].heap_id;
+        if (heaps[i].type == ION_HEAP_TYPE_SYSTEM) mScattered |= 1U << heaps[i].heap_id;
+    }
 }
 
 DmaPool::~DmaPool() {
     if (mVsp >= 0) close(mVsp);
     if (mIon >= 0) ion_close(mIon);
+}
+
+bool DmaPool::address(int fd, uint32_t* address, uint32_t* size) const {
+    VspBuffer request = {fd, 0, 0};
+
+    if (ioctl(mVsp, VSP_MAP_BUFFER, &request)) return false;
+    *address = request.address;
+    *size = request.size;
+    return true;
 }
 
 DmaBuffer::~DmaBuffer() {
@@ -63,13 +74,24 @@ DmaBuffer::~DmaBuffer() {
 
 std::unique_ptr<DmaBuffer> DmaBuffer::make(const std::shared_ptr<DmaPool>& pool, size_t size,
                                            bool cached) {
+    std::unique_ptr<DmaBuffer> b;
+
+    size = (size + 4095) & ~4095;
+    /* contiguous memory is small, and the screen has no way without it */
+    if (pool->mScattered) b = make(pool, size, cached, pool->mScattered);
+    if (!b) b = make(pool, size, cached, pool->mContiguous);
+    if (!b) ALOGE("no memory for %zu bytes", size);
+    return b;
+}
+
+std::unique_ptr<DmaBuffer> DmaBuffer::make(const std::shared_ptr<DmaPool>& pool, size_t size,
+                                           bool cached, unsigned int heaps) {
     std::unique_ptr<DmaBuffer> b(new DmaBuffer());
 
     b->mPool = pool;
-    size = (size + 4095) & ~4095;
-    if (ion_alloc_fd(pool->ion(), size, 0, pool->heaps(), cached ? ION_FLAG_CACHED : 0, &b->mFd)) {
+    if (!heaps ||
+        ion_alloc_fd(pool->ion(), size, 0, heaps, cached ? ION_FLAG_CACHED : 0, &b->mFd)) {
         b->mFd = -1;
-        ALOGE("no contiguous memory for %zu bytes", size);
         return nullptr;
     }
     void* data = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_SHARED, b->mFd, 0);
@@ -79,7 +101,12 @@ std::unique_ptr<DmaBuffer> DmaBuffer::make(const std::shared_ptr<DmaPool>& pool,
 
     VspBuffer request = {b->mFd, 0, 0};
     if (ioctl(pool->vsp(), VSP_MAP_BUFFER, &request) || request.size < size) {
-        ALOGE("the codec does not take a buffer: %s", strerror(errno));
+        if (heaps == pool->mScattered && errno == EINVAL) {
+            ALOGI("this kernel has no IOMMU for the codec");
+            pool->mScattered = 0;
+        } else {
+            ALOGE("the codec does not take a buffer: %s", strerror(errno));
+        }
         return nullptr;
     }
     b->mAddress = request.address;

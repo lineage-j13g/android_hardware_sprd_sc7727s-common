@@ -25,6 +25,8 @@
  *   haltest codecs           starts and stops the H.264 decoder
  *   haltest video FILE...    decodes .264 files with the codec and in software
  *   haltest chip FILE        looks for the reason of wrong pictures from the codec
+ *   haltest encode [NAME]    encodes a scene with the codec and in software; keeps
+ *                            the codec's streams as NAME-WIDTHxHEIGHT.264
  *   haltest camera N FILE    preview, FILE.jpg, FILE-small.jpg and FILE.mp4
  *   haltest photo N FILE FOCUS FLASH [X Y]
  *                            FILE.jpg; FOCUS is off, auto or macro, FLASH off,
@@ -452,17 +454,89 @@ int testClicksHeard(const char* file) {
     return result("clicks played and recorded", ok);
 }
 
+/* Planes given to the GPU byte by byte, as browsers do with their own decoders */
+int testUploads() {
+    static const char kVertex[] =
+            "attribute vec2 p; varying vec2 t;\n"
+            "void main() { t = p * 0.5 + 0.5; gl_Position = vec4(p, 0.0, 1.0); }\n";
+    static const char kFragment[] =
+            "precision mediump float; uniform sampler2D s; varying vec2 t;\n"
+            "void main() { gl_FragColor = vec4(texture2D(s, t).r, 0.0, 0.0, 1.0); }\n";
+    int bad = 0;
+    GLuint program = glCreateProgram();
+    for (GLenum type : {GL_VERTEX_SHADER, GL_FRAGMENT_SHADER}) {
+        GLuint shader = glCreateShader(type);
+        const char* text = type == GL_VERTEX_SHADER ? kVertex : kFragment;
+        glShaderSource(shader, 1, &text, nullptr);
+        glCompileShader(shader);
+        glAttachShader(program, shader);
+    }
+    glBindAttribLocation(program, 0, "p");
+    glLinkProgram(program);
+    glUseProgram(program);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    for (GLenum format : {GL_LUMINANCE, GL_RED_EXT}) {
+        for (auto size : {std::make_pair(101, 180), {202, 360}, {203, 360}, {360, 640}, {406, 720},
+                          {608, 1080}, {1080, 1920}}) {
+            const int w = size.first, h = size.second;
+            std::vector<uint8_t> plane(w * h);
+            GLuint texture;
+            uint8_t seen[4][4] = {};
+            glGenTextures(1, &texture);
+            glBindTexture(GL_TEXTURE_2D, texture);
+            for (GLenum side : {GL_TEXTURE_WRAP_S, GL_TEXTURE_WRAP_T})
+                glTexParameteri(GL_TEXTURE_2D, side, GL_CLAMP_TO_EDGE);
+            for (GLenum filter : {GL_TEXTURE_MIN_FILTER, GL_TEXTURE_MAG_FILTER})
+                glTexParameteri(GL_TEXTURE_2D, filter, GL_LINEAR);
+            glTexImage2D(GL_TEXTURE_2D, 0, format, w, h, 0, format, GL_UNSIGNED_BYTE, nullptr);
+            bool good = true;
+            for (int round = 0; round < 3; round++) {
+                /* four quarters, each time other ones */
+                static const uint8_t kGrey[] = {40, 100, 160, 220};
+                auto grey = [round](int right, int up) { return kGrey[(right + 2 * up + round) & 3]; };
+                for (int y = 0; y < h; y++)
+                    for (int x = 0; x < w; x++) plane[y * w + x] = grey(x >= w / 2, y >= h / 2);
+                glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, format, GL_UNSIGNED_BYTE, plane.data());
+                glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+                for (int i = 0; i < 4; i++) {
+                    glReadPixels(i & 1 ? 48 : 16, i & 2 ? 48 : 16, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE,
+                                 seen[i]);
+                    good &= abs(seen[i][0] - grey(i & 1, i >> 1)) < 8;
+                }
+            }
+            good &= glGetError() == GL_NO_ERROR;
+            printf("%s upload %s %dx%d: %d %d %d %d\n", good ? "PASS" : "FAIL",
+                   format == GL_LUMINANCE ? "luminance" : "red", w, h, seen[0][0], seen[1][0],
+                   seen[2][0], seen[3][0]);
+            bad += !good;
+            glDeleteTextures(1, &texture);
+        }
+    }
+    return bad;
+}
+
 /* What the GPU sees in a YUV buffer that the CPU has written */
 int testYuv() {
     static const struct {
         const char* name;
-        int format, width, height;
+        int format, width, height, count;
     } kBuffers[] = {
-            {"YV12", HAL_PIXEL_FORMAT_YV12, 640, 360},
-            {"YV12", HAL_PIXEL_FORMAT_YV12, 480, 270},
-            {"YV12", HAL_PIXEL_FORMAT_YV12, 1280, 720},
-            {"NV12", HAL_PIXEL_FORMAT_YCbCr_420_888, 640, 360},
-            {"NV12", HAL_PIXEL_FORMAT_YCbCr_420_888, 1280, 720},
+            {"YV12", HAL_PIXEL_FORMAT_YV12, 640, 360, 0},
+            {"YV12", HAL_PIXEL_FORMAT_YV12, 480, 270, 0},
+            {"YV12", HAL_PIXEL_FORMAT_YV12, 1280, 720, 0},
+            {"NV12", HAL_PIXEL_FORMAT_YCbCr_420_888, 640, 360, 0},
+            {"NV12", HAL_PIXEL_FORMAT_YCbCr_420_888, 1280, 720, 0},
+            /* upright, as phones film */
+            {"YV12", HAL_PIXEL_FORMAT_YV12, 202, 360, 0},
+            {"YV12", HAL_PIXEL_FORMAT_YV12, 270, 480, 0},
+            {"YV12", HAL_PIXEL_FORMAT_YV12, 360, 640, 0},
+            {"YV12", HAL_PIXEL_FORMAT_YV12, 406, 720, 0},
+            {"YV12", HAL_PIXEL_FORMAT_YV12, 480, 854, 0},
+            {"YV12", HAL_PIXEL_FORMAT_YV12, 720, 1280, 0},
+            {"NV12", HAL_PIXEL_FORMAT_YCbCr_420_888, 202, 360, 0},
+            {"NV12", HAL_PIXEL_FORMAT_YCbCr_420_888, 406, 720, 0},
+            /* these take all contiguous memory, so that some get another kind */
+            {"YV12", HAL_PIXEL_FORMAT_YV12, 1080, 1920, 20},
     };
     static const char kVertex[] =
             "attribute vec2 p; varying vec2 t;\n"
@@ -510,8 +584,17 @@ int testYuv() {
     glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, kCorners);
     glViewport(0, 0, 64, 64);
 
+    std::vector<sp<GraphicBuffer>> all;
     for (const auto& b : kBuffers) {
-        sp<GraphicBuffer> buffer = new GraphicBuffer(
+        for (int i = 0; i < b.count; i++) {
+            all.push_back(new GraphicBuffer(b.width, b.height, b.format, 1,
+                                            GRALLOC_USAGE_HW_TEXTURE | GRALLOC_USAGE_SW_WRITE_RARELY));
+            if (all.back()->initCheck() == OK) continue;
+            printf("memory for %d buffers of %dx%d\n", i, b.width, b.height);
+            all.pop_back();
+            break;
+        }
+        sp<GraphicBuffer> buffer = b.count && !all.empty() ? all.back() : new GraphicBuffer(
                 b.width, b.height, b.format, 1,
                 GRALLOC_USAGE_HW_TEXTURE | GRALLOC_USAGE_SW_WRITE_RARELY);
         android_ycbcr planes = {};
@@ -561,6 +644,8 @@ int testYuv() {
             if (image != EGL_NO_IMAGE_KHR) eglDestroyImageKHR(display, image);
         }
     }
+    all.clear();
+    bad += testUploads();
     eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
     return bad;
 }
@@ -797,6 +882,7 @@ int main(int argc, char** argv) {
     if (what == "hotspot" && argc > 2) return testHotspot(argv[2]);
     if (what == "codecs") return testCodecs();
     if (what == "chip" && argc > 2) return testChipWith(argv[2]);
+    if (what == "encode") return testEncoder(argc > 2 ? argv[2] : nullptr);
     if (what == "video" && argc > 2) {
         int bad = 0;
         for (int i = 2; i < argc; i++) bad += testVideo(argv[i]);

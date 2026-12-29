@@ -24,18 +24,21 @@ class DmaPool {
   public:
     DmaPool();
     ~DmaPool();
-    bool ready() const { return mIon >= 0 && mVsp >= 0 && mHeaps; }
+    bool ready() const { return mIon >= 0 && mVsp >= 0 && (mContiguous || mScattered); }
     int ion() const { return mIon; }
     int vsp() const { return mVsp; }
-    unsigned int heaps() const { return mHeaps; }
+    /* where the codec finds somebody else's buffer */
+    bool address(int fd, uint32_t* address, uint32_t* size) const;
 
   private:
+    friend class DmaBuffer;
     int mIon;
     int mVsp;
-    unsigned int mHeaps;
+    unsigned int mContiguous, mScattered;   /* ION's heaps */
 };
 
-/* Contiguous memory with an address that the codec can use */
+/* Memory with an address that the codec can use.  In pieces, if the kernel has an
+ * IOMMU for the codec: contiguous memory is rare. */
 class DmaBuffer : public sprd::Memory {
   public:
     ~DmaBuffer() override;
@@ -48,6 +51,8 @@ class DmaBuffer : public sprd::Memory {
 
   private:
     DmaBuffer() {}
+    static std::unique_ptr<DmaBuffer> make(const std::shared_ptr<DmaPool>& pool, size_t size,
+                                           bool cached, unsigned int heaps);
 
     std::shared_ptr<DmaPool> mPool;
     int mFd = -1;

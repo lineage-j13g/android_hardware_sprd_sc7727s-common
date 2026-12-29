@@ -15,6 +15,7 @@
 struct Reference {
     int width = 0, height = 0;
     std::vector<std::vector<uint8_t>> pictures;
+    size_t most = 12;           /* so many are kept */
 };
 
 int testChip(const std::vector<uint8_t>& stream, const Reference& right);

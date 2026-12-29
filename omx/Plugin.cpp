@@ -11,21 +11,45 @@
 #include <utils/String8.h>
 
 #include "AvcDecoder.h"
+#include "AvcEncoder.h"
 
 namespace android {
 
 namespace {
 
-const char kName[] = "OMX.sprd.h264.decoder";
-const char kRole[] = "video_decoder.avc";
+template <class T>
+sp<SoftOMXComponent> make(const char* name, const OMX_CALLBACKTYPE* callbacks, OMX_PTR appData,
+                          OMX_COMPONENTTYPE** component, OMX_ERRORTYPE* err) {
+    T* codec = new T(name, callbacks, appData, component);
+    *err = codec->initCheck();
+    return codec;
+}
+
+const struct Codec {
+    const char* name;
+    const char* role;
+    sp<SoftOMXComponent> (*make)(const char*, const OMX_CALLBACKTYPE*, OMX_PTR,
+                                 OMX_COMPONENTTYPE**, OMX_ERRORTYPE*);
+} kCodecs[] = {
+        {"OMX.sprd.h264.decoder", "video_decoder.avc", make<AvcDecoder>},
+        {"OMX.sprd.h264.encoder", "video_encoder.avc", make<AvcEncoder>},
+};
+constexpr size_t kCount = sizeof(kCodecs) / sizeof(kCodecs[0]);
+
+const Codec* find(const char* name) {
+    for (const Codec& c : kCodecs)
+        if (!strcmp(name, c.name)) return &c;
+    return nullptr;
+}
 
 struct Plugin : public OMXPluginBase {
     OMX_ERRORTYPE makeComponentInstance(const char* name, const OMX_CALLBACKTYPE* callbacks,
                                         OMX_PTR appData, OMX_COMPONENTTYPE** component) override {
-        if (strcmp(name, kName)) return OMX_ErrorInvalidComponentName;
+        const Codec* c = find(name);
+        if (!c) return OMX_ErrorInvalidComponentName;
 
-        sp<SoftOMXComponent> codec = new AvcDecoder(name, callbacks, appData, component);
-        OMX_ERRORTYPE err = codec->initCheck();
+        OMX_ERRORTYPE err;
+        sp<SoftOMXComponent> codec = c->make(name, callbacks, appData, component, &err);
         if (err != OMX_ErrorNone) return err;
         codec->incStrong(this);
         return OMX_ErrorNone;
@@ -41,15 +65,16 @@ struct Plugin : public OMXPluginBase {
     }
 
     OMX_ERRORTYPE enumerateComponents(OMX_STRING name, size_t size, OMX_U32 index) override {
-        if (index) return OMX_ErrorNoMore;
-        strlcpy(name, kName, size);
+        if (index >= kCount) return OMX_ErrorNoMore;
+        strlcpy(name, kCodecs[index].name, size);
         return OMX_ErrorNone;
     }
 
     OMX_ERRORTYPE getRolesOfComponent(const char* name, Vector<String8>* roles) override {
-        if (strcmp(name, kName)) return OMX_ErrorInvalidComponentName;
+        const Codec* c = find(name);
+        if (!c) return OMX_ErrorInvalidComponentName;
         roles->clear();
-        roles->push(String8(kRole));
+        roles->push(String8(c->role));
         return OMX_ErrorNone;
     }
 };

@@ -5,6 +5,7 @@
 | Closed file | By | What does it now |
 |---|---|---|
 | `libomx_avcdec_hw_sprd.so` | Spreadtrum | `omx/avc/`, H.264 on the codec chip |
+| `libomx_avcenc_hw_sprd.so` | Spreadtrum | `omx/avc/Encoder`, H.264 encoding on the codec chip; but for the chip's own program, see below |
 | `gps.default.so` | Broadcom, Samsung | `gps/hal/`, module `gps.sc8830` |
 | `libsprd_agps_agent.so` | Spreadtrum | `gps/agps/`, same name, because `gpsd` asks for it |
 | settings of the front camera's sensor | SiliconFile, Samsung | `camera/sensors/sr200pc20.txt`, after a list that Samsung published under the GPL |
@@ -22,6 +23,7 @@ They are in the phone's vendor tree (`android_vendor_samsung_j13g`).
 | `brcmfmac43430-sdio.bin`, `.clm_blob` | the Wi-Fi chip | The chip has a processor of its own and no program without this file. No open one exists. This one is from linux-firmware: free to pass on, not open source |
 | `stock/brcmfmac43430-sdio.bin` | the Wi-Fi chip | Samsung's older one, only a way back until the other has proved itself |
 | `BCM43430A1.hcd` | the Bluetooth chip | corrections for the program in the chip's ROM. The ones that are free to pass on are for another crystal |
+| `sc8830-avcenc.bin` | the video codec chip | 3248 bytes that the chip loads to encode: a small program and code tables. Nobody has published its instructions. See [video-encoder.md](video-encoder.md) |
 | `brcmfmac43430-sdio.txt` | - | no program: the settings of this board (antenna, power limits, crystal), readable text. Measured by the maker; other values can break the radio's limits |
 | `sr541.txt` | - | no program: settings for the back camera's sensor, as text. The maker does not say what they mean |
 

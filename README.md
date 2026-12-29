@@ -4,7 +4,7 @@ Android 9 (LineageOS 16.0) support for phones with the Spreadtrum SC7727S that r
 
 **Status: starts on the phone.** The first build reached the setup wizard on a SM-J100H, with picture and sound. What failed there (crashing apps, Wi-Fi, storage) is fixed since, but not tried on the phone again.
 
-Seen working on the phone with complete Android 9 (2026-12-29): Wi-Fi, Bluetooth, both kinds of storage, photos, video recording, flashlight, sensors, Home key. Not yet, or not known: the open H.264 decoder (off for now, wrong pictures above 320x240), a louder microphone, GPS, the headset socket, hotspot.
+Seen working on the phone with complete Android 9 (2026-12-29): Wi-Fi, Bluetooth, both kinds of storage, photos, video recording and playback, voice recorder, flashlight, sensors, Home key, sleep. New and only tried in the emulator: H.264 decoder and encoder on the codec chip (off until the phone has shown that they are right), file transfer and tethering over USB with Windows, the IOMMU for codec and cameras. Not right yet: the sound of touches, some upright videos in the browser. Not known: GPS, the headset socket, hotspot.
 
 The native half of Android 9 (everything but Java) also runs in an emulator of the phone, where the rest was tried.
 
@@ -26,10 +26,10 @@ The native half of Android 9 (everything but Java) also runs in an emulator of t
 | `wifi/` | settings for wpa_supplicant |
 | `bpf/` | traffic counters for netd that Linux 4.19 accepts |
 | `tests/` | `sc8830_haltest`: uses each part the way Android does, without Java; `avc/`, `gps/`, `camera/`: tests for a PC |
-| `omx/` | `libstagefrighthw`: H.264 decoder up to 720p, programs the codec chip itself |
+| `omx/` | `libstagefrighthw`: H.264 decoder and encoder up to 720p, programs the codec chip itself |
 | `docs/` | how the codec chip, `gpsd` and the camera sensors work, which closed files are gone and which are left |
 
-Not there: calls, FM radio, video encoding in hardware. The cameras have no exposure settings and no continuous autofocus, and preview and video end at 640x480. The "flash" is the lamp at its steady 100 mA, which reaches less far than the short bright pulse of the stock software.
+Not there: calls, FM radio. The cameras have no exposure settings and no continuous autofocus, and preview and video end at 640x480. The "flash" is the lamp at its steady 100 mA, which reaches less far than the short bright pulse of the stock software.
 
 ## Use
 

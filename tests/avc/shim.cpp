@@ -10,6 +10,7 @@
 #include <string.h>
 
 #include "../../omx/avc/Decoder.h"
+#include "../../omx/avc/Encoder.h"
 
 using namespace sprd;
 
@@ -95,5 +96,45 @@ int shimNext(Shim* s, ShimPicture* p) {
           shown.sps->cropTop, shown.sps->cropWidth, shown.sps->cropHeight, shown.time};
     return 1;
 }
+
+}  /* extern "C" */
+
+/* ---- encoder ---- */
+
+struct EncShim : Shim {
+    Encoder encoder;
+    EncShim(const Calls& calls, const uint8_t* program, size_t size)
+        : Shim(calls), encoder(&port, this, std::vector<uint8_t>(program, program + size)) {}
+};
+
+extern "C" {
+
+EncShim* encOpen(const Calls* calls, const uint8_t* program, size_t size) {
+    return new EncShim(*calls, program, size);
+}
+void encClose(EncShim* s) { delete s; }
+int encStart(EncShim* s, uint32_t w, uint32_t h, uint32_t bitrate, uint32_t rate, int level) {
+    return s->encoder.start(w, h, bitrate, rate, level);
+}
+int encPicture(EncShim* s, uint32_t luma, uint32_t chroma, uint32_t stride, int key, int qp) {
+    return s->encoder.encode({luma, chroma, stride}, key, qp);
+}
+size_t encData(EncShim* s, int headers, const uint8_t** data) {
+    if (!headers) {
+        *data = s->encoder.data();
+        return s->encoder.size();
+    }
+    *data = s->encoder.headers().data();
+    return s->encoder.headers().size();
+}
+RateControl* rateOpen(uint32_t bitrate, uint32_t rate, uint32_t mbs) {
+    RateControl* r = new RateControl();
+    r->start(bitrate, rate, mbs);
+    return r;
+}
+int rateChoose(RateControl* r, int key, uint64_t time) { return r->choose(key, time); }
+void rateDone(RateControl* r, size_t bits) { r->done(bits); }
+void rateSet(RateControl* r, uint32_t bitrate) { r->setBitrate(bitrate); }
+void rateClose(RateControl* r) { delete r; }
 
 }  /* extern "C" */

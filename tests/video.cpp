@@ -6,15 +6,18 @@
 
 #include "video.h"
 
+#include <math.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
 
 #include <algorithm>
+#include <string>
 #include <vector>
 
 #include <gui/BufferQueue.h>
+#include <gui/IGraphicBufferProducer.h>
 #include <gui/CpuConsumer.h>
 #include <gui/Surface.h>
 #include <media/ICrypto.h>
@@ -23,6 +26,8 @@
 #include <media/stagefright/foundation/ABuffer.h>
 #include <media/stagefright/foundation/ALooper.h>
 #include <media/stagefright/foundation/AMessage.h>
+#include <system/window.h>
+#include <ui/GraphicBufferMapper.h>
 #include <utils/SystemClock.h>
 
 #include "chip.h"
@@ -95,7 +100,7 @@ uint32_t checksum(const sp<MediaCodecBuffer>& buffer, Decoded* out) {
     const uint8_t* data = buffer->data();
     uint32_t sum = 2166136261u;
     std::vector<uint8_t>* keep = nullptr;
-    if (out->pictures && out->pictures->pictures.size() < 12) {
+    if (out->pictures && out->pictures->pictures.size() < out->pictures->most) {
         out->pictures->pictures.emplace_back();
         keep = &out->pictures->pictures.back();
         out->pictures->width = out->width;
@@ -316,4 +321,230 @@ int testChipWith(const char* file) {
     }
     printf("%s: %dx%d\n", file, right.width, right.height);
     return testChip(data, right);
+}
+
+/* ---- encoder ---- */
+
+/* A scene: soft colors that drift, a fine pattern that stays, a square that
+ * moves.  Y, Cb, Cr one after the other. */
+static std::vector<uint8_t> scene(int width, int height, int number) {
+    std::vector<uint8_t> p(width * height * 3 / 2);
+    const int side = height / 4, left = (number * 6) % (width - side), top = height / 3;
+    uint8_t* to = p.data();
+
+    for (int y = 0; y < height; y++)
+        for (int x = 0; x < width; x++) {
+            int v = 60 + (x + y + 2 * number) * 90 / (width + height);
+            if (y > height * 3 / 4) v = 90 + ((x * 7 ^ y * 5) & 63);
+            if (x >= left && x < left + side && y >= top && y < top + side)
+                v = 150 + ((x - left) * 5 + (y - top) * 3) % 80;
+            *to++ = v;
+        }
+    for (int plane = 0; plane < 2; plane++)
+        for (int y = 0; y < height / 2; y++)
+            for (int x = 0; x < width / 2; x++)
+                *to++ = plane ? 90 + y * 80 / height : 170 - x * 80 / width;
+    return p;
+}
+
+struct Encoded {
+    std::vector<uint8_t> stream;
+    std::vector<size_t> sizes;
+    std::vector<bool> keys;
+    double ms = 0;
+};
+
+enum Input { kPlanar = 19, kSemiPlanar = 21, kSurface = 0x7f000789 };
+
+static bool putInWindow(const sp<Surface>& window, const std::vector<uint8_t>& p, int width,
+                        int height, int64_t time) {
+    ANativeWindow* w = window.get();
+    ANativeWindowBuffer* buffer;
+    int fence = -1;
+
+    if (w->dequeueBuffer(w, &buffer, &fence)) return false;
+    sp<Fence> wait = new Fence(fence);
+    wait->waitForever("haltest");
+    android_ycbcr to = {};
+    GraphicBufferMapper& mapper = GraphicBufferMapper::get();
+    if (mapper.lockYCbCr(buffer->handle, GRALLOC_USAGE_SW_WRITE_OFTEN, Rect(width, height), &to))
+        return false;
+    const uint8_t* from = p.data();
+    for (int y = 0; y < height; y++, from += width)
+        memcpy(static_cast<uint8_t*>(to.y) + y * to.ystride, from, width);
+    for (void* plane : {to.cb, to.cr})
+        for (int y = 0; y < height / 2; y++)
+            for (int x = 0; x < width / 2; x++)
+                static_cast<uint8_t*>(plane)[y * to.cstride + x * to.chroma_step] = *from++;
+    mapper.unlock(buffer->handle);
+    native_window_set_buffers_timestamp(w, time * 1000);
+    return !w->queueBuffer(w, buffer, -1);
+}
+
+static bool encode(const char* name, int width, int height, int count, int bitrate, Input input,
+                   Encoded* out) {
+    sp<ALooper> looper = new ALooper;
+    looper->start();
+    sp<MediaCodec> codec = MediaCodec::CreateByComponentName(looper, name);
+    if (codec == nullptr) {
+        printf("no %s\n", name);
+        return false;
+    }
+    sp<AMessage> format = new AMessage;
+    format->setString("mime", "video/avc");
+    format->setInt32("width", width);
+    format->setInt32("height", height);
+    format->setInt32("bitrate", bitrate);
+    format->setInt32("frame-rate", 30);
+    format->setInt32("color-format", input);
+    format->setInt32("i-frame-interval", 1);
+    status_t err = codec->configure(format, nullptr, nullptr, MediaCodec::CONFIGURE_FLAG_ENCODE);
+    sp<Surface> window;
+    if (err == OK && input == kSurface) {
+        sp<IGraphicBufferProducer> producer;
+        err = codec->createInputSurface(&producer);
+        if (err == OK) {
+            window = new Surface(producer);
+            native_window_api_connect(window.get(), NATIVE_WINDOW_API_CPU);
+            native_window_set_buffers_dimensions(window.get(), width, height);
+            native_window_set_buffers_format(window.get(), HAL_PIXEL_FORMAT_YCbCr_420_888);
+            native_window_set_usage(window.get(), GRALLOC_USAGE_SW_WRITE_OFTEN);
+        }
+    }
+    if (err == OK) err = codec->start();
+    bool ok = err == OK;
+    if (!ok) printf("%s does not start: %d\n", name, err);
+
+    int in = 0, quiet = 0;
+    int64_t busy = 0;
+    while (ok) {
+        const int64_t time = in * 33333ll;
+        size_t index;
+        if (input == kSurface) {
+            if (in < count && in < static_cast<int>(out->sizes.size()) + 2) {
+                ok = putInWindow(window, scene(width, height, in), width, height, time);
+                if (++in == count) codec->signalEndOfInputStream();
+            }
+        } else if (in <= count && codec->dequeueInputBuffer(&index, 0) == OK) {
+            sp<MediaCodecBuffer> buffer;
+            codec->getInputBuffer(index, &buffer);
+            if (in == count) {
+                codec->queueInputBuffer(index, 0, 0, time, MediaCodec::BUFFER_FLAG_EOS);
+            } else {
+                std::vector<uint8_t> p = scene(width, height, in);
+                uint8_t* to = buffer->base();
+                const size_t area = width * height;
+                memcpy(to, p.data(), p.size());
+                if (input == kSemiPlanar)
+                    for (size_t i = 0; i < area / 4; i++) {
+                        to[area + 2 * i] = p[area + i];
+                        to[area + 2 * i + 1] = p[area + area / 4 + i];
+                    }
+                codec->queueInputBuffer(index, 0, p.size(), time, 0);
+            }
+            in++;
+        }
+        size_t offset, size;
+        int64_t shown;
+        uint32_t flags;
+        const int64_t start = elapsedRealtimeNano();
+        err = codec->dequeueOutputBuffer(&index, &offset, &size, &shown, &flags, 5000);
+        busy += elapsedRealtimeNano() - start;
+        if (err == OK) {
+            quiet = 0;
+            sp<MediaCodecBuffer> buffer;
+            codec->getOutputBuffer(index, &buffer);
+            out->stream.insert(out->stream.end(), buffer->data(), buffer->data() + size);
+            if (size && !(flags & MediaCodec::BUFFER_FLAG_CODECCONFIG)) {
+                out->sizes.push_back(size);
+                out->keys.push_back(flags & MediaCodec::BUFFER_FLAG_SYNCFRAME);
+            }
+            codec->releaseOutputBuffer(index);
+            if (flags & MediaCodec::BUFFER_FLAG_EOS) break;
+        } else if (err == -EAGAIN) {
+            if (++quiet > 1000) {
+                printf("%s hangs after %zu pictures\n", name, out->sizes.size());
+                ok = false;
+            }
+        } else if (err != INFO_FORMAT_CHANGED && err != INFO_OUTPUT_BUFFERS_CHANGED) {
+            printf("%s: error %d after %zu pictures\n", name, err, out->sizes.size());
+            ok = false;
+        }
+    }
+    if (count) out->ms = busy / 1e6 / count;
+    if (window != nullptr) native_window_api_disconnect(window.get(), NATIVE_WINDOW_API_CPU);
+    codec->stop();
+    codec->release();
+    looper->stop();
+    return ok;
+}
+
+/* how near two pictures are, in dB; the same: 99 */
+static double nearness(const std::vector<uint8_t>& a, const std::vector<uint8_t>& b, size_t size) {
+    double sum = 0;
+    for (size_t i = 0; i < size; i++) sum += (a[i] - b[i]) * (a[i] - b[i]);
+    return sum ? 10 * log10(255.0 * 255 * size / sum) : 99;
+}
+
+int testEncoder(const char* save) {
+    static const struct {
+        const char* name;
+        int width, height, bitrate;
+        Input input;
+    } kWays[] = {
+            {"planes", 320, 240, 500000, kPlanar},
+            {"planes, NV12", 320, 240, 500000, kSemiPlanar},
+            {"window", 320, 240, 500000, kSurface},
+            {"window, uneven size", 354, 202, 500000, kSurface},
+            {"window", 640, 368, 1500000, kSurface},
+            {"window", 1280, 720, 6000000, kSurface},
+            {"window, upright", 720, 1280, 6000000, kSurface},
+    };
+    constexpr int kCount = 45;
+    int bad = 0;
+
+    for (const auto& w : kWays) {
+        for (const char* encoder : {"OMX.sprd.h264.encoder", "OMX.google.h264.encoder"}) {
+            const bool ours = strstr(encoder, "sprd");
+            Encoded e;
+            Reference seen;
+            Decoded d;
+            seen.most = kCount;
+            d.pictures = &seen;
+            /* memory for pictures of 720p would be too much: only every few */
+            const int count = w.width * w.height > 400000 ? 12 : kCount;
+            bool ok = encode(encoder, w.width, w.height, count, w.bitrate, w.input, &e);
+            if (ok) ok = decode("OMX.google.h264.decoder", e.stream, split(e.stream), false, &d);
+            double least = 99, sum = 0;
+            size_t bytes = 0, keys = 0;
+            for (size_t s : e.sizes) bytes += s;
+            for (bool k : e.keys) keys += k;
+            for (size_t i = 0; i < seen.pictures.size(); i++) {
+                const double n = nearness(seen.pictures[i], scene(w.width, w.height, i),
+                                          w.width * w.height * 3 / 2);
+                least = std::min(least, n);
+                sum += n;
+            }
+            ok = ok && seen.pictures.size() == static_cast<size_t>(count) &&
+                 seen.width == w.width && seen.height == w.height && least > 28 && !e.keys.empty() &&
+                 e.keys[0];
+            printf("%s %s, %s %dx%d: %zu of %d pictures, %zu key, %.1f to %.1f dB on average, "
+                   "%.0f kbit/s of %d, %.1f ms each\n",
+                   ok ? "PASS" : "FAIL", ours ? "chip" : "software", w.name, w.width, w.height,
+                   seen.pictures.size(), count, keys, least,
+                   seen.pictures.empty() ? 0 : sum / seen.pictures.size(), bytes * 8 * 30 / 1e3 / count,
+                   w.bitrate / 1000, e.ms);
+            fflush(stdout);
+            if (ours) bad += !ok;
+            if (ours && save) {
+                const std::string file = std::string(save) + "-" + std::to_string(w.width) + "x" +
+                                         std::to_string(w.height) + ".264";
+                if (FILE* f = fopen(file.c_str(), "wb")) {
+                    fwrite(e.stream.data(), 1, e.stream.size(), f);
+                    fclose(f);
+                }
+            }
+        }
+    }
+    return bad;
 }

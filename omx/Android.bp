@@ -19,6 +19,7 @@ cc_library_shared {
     srcs: [
         ":sc8830_avc",
         "AvcDecoder.cpp",
+        "AvcEncoder.cpp",
         "Plugin.cpp",
     ],
     cflags: [
@@ -36,6 +37,7 @@ cc_library_shared {
     header_libs: ["libnativebase_headers"],
     shared_libs: [
         "libcutils",
+        "libdrm",
         "libion",
         "liblog",
         "libstagefright_foundation",

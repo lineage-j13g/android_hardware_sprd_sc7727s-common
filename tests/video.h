@@ -14,5 +14,8 @@
 int testVideo(const char* file);
 /* the chip alone, in several ways, against the software decoder */
 int testChipWith(const char* file);
+/* encodes a drawn scene with the chip and in software, decodes it and compares;
+ * "save": the beginning of the names under which the chip's streams are kept */
+int testEncoder(const char* save);
 
 #endif
