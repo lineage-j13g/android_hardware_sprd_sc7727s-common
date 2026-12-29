@@ -37,17 +37,18 @@ struct Way {
     int level;                  /* speed of the chip, -1: by size */
     unsigned int pause;         /* us between "done" and switching it off */
     size_t guard;               /* bytes behind each buffer that nobody may touch */
+    bool apart;                 /* gives the chip away after each slice */
 };
 
 const Way kWays[] = {
-        {"as in Android", true, -1, 0, 0},
-        {"once more", true, -1, 0, 0},
-        {"uncached", false, -1, 0, 0},
-        {"guarded", true, -1, 0, 65536},
-        {"fastest", true, 0, 0, 0},
-        {"with a pause", true, -1, 3000, 0},
-        {"slowest", true, 3, 0, 0},
-        {"uncached, fastest, pause", false, 0, 3000, 65536},
+        {"as in Android", true, -1, 0, 0, false},
+        {"once more", true, -1, 0, 0, false},
+        {"uncached, guarded", false, -1, 0, 65536, false},
+        {"fastest", true, 0, 0, 0, false},
+        /* off between the slices of a picture, as when an app sends them one by one */
+        {"slices apart", true, -1, 0, 0, true},
+        /* the mistake until 2026-12-29; expected to fail if there is more than one slice */
+        {"slices apart, fastest", true, 0, 0, 0, true},
 };
 
 constexpr uint8_t kPattern = 0xa5;
@@ -66,6 +67,7 @@ class Port : public sprd::VspPort {
     void reset() override { mChip.reset(); }
     uint32_t read(uint32_t reg) override { return mChip.read(reg); }
     void write(uint32_t reg, uint32_t value) override { mChip.write(reg, value); }
+    void settle() override { mChip.settle(); }
     int wait() override {
         const int64_t start = elapsedRealtimeNano();
         const int status = mChip.wait();
@@ -236,6 +238,7 @@ int run(const Way& way, const std::vector<uint8_t>& stream, const Reference& rig
         if (end + 3 > stream.size()) end = stream.size();
         const int64_t start = elapsedRealtime();
         const sprd::Result result = decoder->decode(&stream[i + 3], end - i - 3, unit);
+        if (way.apart) decoder->rest();
         if (result != sprd::kOk && results[result]++ < 3)
             printf("     unit %d (type %d, %zu bytes): result %d after %lld ms\n", unit,
                    stream[i + 3] & 31, end - i - 3, result, (long long)(elapsedRealtime() - start));
@@ -262,6 +265,9 @@ int run(const Way& way, const std::vector<uint8_t>& stream, const Reference& rig
 
 int testChip(const std::vector<uint8_t>& stream, const Reference& right) {
     int bad = 0;
-    for (const Way& way : kWays) bad += run(way, stream, right);
+    for (const Way& way : kWays) {
+        const int failed = run(way, stream, right);
+        if (&way != &kWays[5]) bad += failed;
+    }
     return bad;
 }

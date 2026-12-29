@@ -20,7 +20,7 @@ constexpr int kMostChipErrors = 8;      /* in a row */
 }  // namespace
 
 Decoder::Decoder(VspPort* port, Allocator* allocator, uint32_t maxMbs)
-    : mPort(port), mAllocator(allocator), mMaxMbs(maxMbs) {}
+    : mVsp(port), mAllocator(allocator), mMaxMbs(maxMbs) {}
 
 /* ---- what goes in and out ---- */
 
@@ -57,6 +57,7 @@ void Decoder::drain() {
 }
 
 void Decoder::forget() {
+    mVsp.rest();
     mCurrent.reset();
     mFinished = false;
     mKept.clear();
@@ -112,18 +113,22 @@ Result Decoder::decodeSlice(const uint8_t* unit, size_t size, uint64_t time) {
         if (!mTables) return kNoMemory;
         vspFillTables(mTables->data());
     }
+    /* the slices of a picture one after the other, as the chip may still have
+     * something of the one before */
+    if (!mSlices || mStreamUsed + size + 3 + kVspGuard > mStreamSize) mStreamUsed = 0;
     if (mStreamSize < size + 3 + kVspGuard) {
         const size_t more = std::max<size_t>(2 * size, 256 * 1024);
         mStream = mAllocator->allocate(more, false);
         mStreamSize = mStream ? more : 0;
         if (!mStream) return kNoMemory;
     }
-    uint8_t* stream = mStream->data();
+    uint8_t* stream = mStream->data() + mStreamUsed;
     memcpy(stream, "\0\0\1", 3);
     memcpy(stream + 3, unit, size);
     memcpy(stream + 3 + size, "\xf4\xf3\xf2\xf1", kVspGuard);
 
-    job.stream = mStream->address();
+    job.stream = mStream->address() + mStreamUsed;
+    mStreamUsed = (mStreamUsed + 3 + size + kVspGuard + 255) & ~size_t(255);
     job.size = job.plainSize = size;
     for (size_t i = 0, zeros = 0; i < size; i++) {
         if (zeros >= 2 && unit[i] == 3) {
@@ -137,7 +142,7 @@ Result Decoder::decodeSlice(const uint8_t* unit, size_t size, uint64_t time) {
     job.firstOfPicture = !mSlices;
     job.number = mSlices++;
 
-    const VspResult did = vspDecode(*mPort, job);
+    const VspResult did = mVsp.decode(job);
     if (did.state == VspResult::kChipError)
         return ++mChipErrors < kMostChipErrors ? kBroken : kNoHardware;
     mChipErrors = 0;
@@ -329,6 +334,7 @@ std::shared_ptr<Decoder::Frame> Decoder::newFrame() {
 }
 
 void Decoder::finishPicture() {
+    mVsp.rest();
     if (!mCurrent) return;
     PicturePtr picture = mCurrent;
     const SliceHeader& slice = mSlice;

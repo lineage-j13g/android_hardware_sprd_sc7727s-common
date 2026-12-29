@@ -142,13 +142,23 @@ const uint8_t kTokens[3][69] = {
 };
 #undef T
 
+bool poll(VspPort& p, uint32_t reg, uint32_t mask, uint32_t value) {
+    for (int i = 0; i < 20000; i++) {
+        if ((p.read(reg) & mask) == value) return true;
+        if (i > 1000) p.sleep(10);
+    }
+    return false;
+}
+
 class Slice {
   public:
     Slice(VspPort& port, const VspSlice& slice) : p(port), s(slice), h(*slice.header) {}
     VspResult decode();
 
   private:
-    bool poll(uint32_t reg, uint32_t mask, uint32_t value);
+    bool poll(uint32_t reg, uint32_t mask, uint32_t value) {
+        return sprd::poll(p, reg, mask, value);
+    }
     bool openStream(uint32_t offset, uint32_t size);
     bool findStart(uint32_t offset, uint32_t size);
     bool skipHeader();
@@ -158,20 +168,11 @@ class Slice {
     void writeWeights();
     void writeScaling();
     VspResult run();
-    void finish(bool broken);
 
     VspPort& p;
     const VspSlice& s;
     const SliceHeader& h;
 };
-
-bool Slice::poll(uint32_t reg, uint32_t mask, uint32_t value) {
-    for (int i = 0; i < 20000; i++) {
-        if ((p.read(reg) & mask) == value) return true;
-        if (i > 1000) p.sleep(10);
-    }
-    return false;
-}
 
 bool Slice::openStream(uint32_t offset, uint32_t size) {
     if (!poll(kBitsState, kBitsBusy, 0)) return false;
@@ -362,47 +363,21 @@ VspResult Slice::run() {
     return {errors ? VspResult::kStreamError : VspResult::kDecoded, last, errors};
 }
 
-void Slice::finish(bool broken) {
-    if (broken) {
-        p.write(kStop, 1);
-        p.sleep(1);
-    }
-    poll(kEndState, 2, 0);
-    poll(kEndState, 4, 0);
-    p.reset();
-    p.give();
-    /* the vendor gives it time to recover */
-    if (broken) p.sleep(20000);
-}
-
 VspResult Slice::decode() {
-    const uint64_t size = uint64_t(h.sps->mbs()) * 256;
     const uint32_t all = s.size + 3;
-    VspResult result = {VspResult::kChipError, 0, 0};
 
-    /* how fast the chip has to run depends on the size of the picture */
-    if (!p.take(size <= 0x12c00 ? 0 : size <= 0x65400 ? 1 : size <= 0xe1000 ? 2 : 3))
-        return result;
-    p.write(kBusStop, 0);
-    if (poll(kBusState, 3, 0)) {
-        p.write(kBusMode, 0);
-        p.write(kMode, 0x30828);
-        p.write(kStart, 0);
-        p.write(kClocks, 4);
-        if (findStart(0, all) && findStart(3, std::max(all, 11u)) &&
-            openStream(3 | kGo, (all + 0x80) & ~3u) && skipHeader()) {
-            if (s.firstOfPicture) {
-                p.write(kTables, s.tables >> 3);
-                p.write(kFrameMode, 0x45);
-            }
-            writePictures();
-            if (h.pps->cabac) writeContexts();
-            writeSlice();
-            result = run();
-        }
+    p.settle();
+    if (!findStart(0, all) || !findStart(3, std::max(all, 11u)) ||
+        !openStream(3 | kGo, (all + 0x80) & ~3u) || !skipHeader())
+        return {VspResult::kChipError, 0, 0};
+    if (s.firstOfPicture) {
+        p.write(kTables, s.tables >> 3);
+        p.write(kFrameMode, 0x45);
     }
-    finish(result.state != VspResult::kDecoded);
-    return result;
+    writePictures();
+    if (h.pps->cabac) writeContexts();
+    writeSlice();
+    return run();
 }
 
 }  // namespace
@@ -423,8 +398,50 @@ size_t vspMotionSize(uint32_t mbs) {
     return mbs * 0x50 + 0x400;
 }
 
-VspResult vspDecode(VspPort& port, const VspSlice& slice) {
-    return Slice(port, slice).decode();
+bool Vsp::take(const VspSlice& slice) {
+    const uint64_t size = uint64_t(slice.header->sps->mbs()) * 256;
+    /* how fast the chip has to run depends on the size of the picture */
+    unsigned int level = size <= 0x12c00 ? 0 : size <= 0x65400 ? 1 : size <= 0xe1000 ? 2 : 3;
+
+    /* The chip had to be given away inside a picture.  Only at the lowest speed
+     * the edge comes out right all the same. */
+    if (!slice.firstOfPicture) level = 3;
+    if (!mPort->take(level)) return false;
+    mTaken = true;
+    mPort->write(kBusStop, 0);
+    if (!poll(*mPort, kBusState, 3, 0)) return false;
+    mPort->write(kBusMode, 0);
+    mPort->write(kMode, 0x30828);
+    mPort->write(kStart, 0);
+    mPort->write(kClocks, 4);
+    return true;
+}
+
+void Vsp::finish(bool broken) {
+    if (!mTaken) return;
+    if (broken) {
+        mPort->write(kStop, 1);
+        mPort->sleep(1);
+    }
+    poll(*mPort, kEndState, 2, 0);
+    poll(*mPort, kEndState, 4, 0);
+    mPort->reset();
+    mPort->give();
+    mTaken = false;
+    /* the vendor gives it time to recover */
+    if (broken) mPort->sleep(20000);
+}
+
+void Vsp::rest() {
+    finish(false);
+}
+
+VspResult Vsp::decode(const VspSlice& slice) {
+    VspResult result = {VspResult::kChipError, 0, 0};
+
+    if (mTaken || take(slice)) result = Slice(*mPort, slice).decode();
+    if (result.state != VspResult::kDecoded) finish(true);
+    return result;
 }
 
 }  // namespace sprd

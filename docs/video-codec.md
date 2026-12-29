@@ -6,19 +6,27 @@ Base address: the codec's block, mapped through `/dev/sprd_vsp` (0xa000 bytes). 
 
 The chip decodes one slice at a time: CAVLC or CABAC, frames only, 4:2:0 with 8 bits, Baseline, Main and High profile. It has no idea of streams, pictures in order or lost data. That is the driver's work.
 
-## Around each slice
+## Around each picture
 
 | Step | |
 |---|---|
 | 1 | `VSP_ACQUIRE`, `VSP_CONFIG_FREQ` (speed 0 to 3 by picture size: up to 76800 pixels, 414720, 921600, more), `VSP_ENABLE`, `VSP_RESET` |
 | 2 | 0x0000 = 0, wait for 0x0004 bits 0-1 to be 0, 0x0014 = 0, 0x1010 = 0x30828, 0x1028 = 0, 0x1020 = 4 |
-| 3 | open the bit reader, read the slice header |
-| 4 | write the slice's registers |
-| 5 | 0x1008 = 0xfff, 0x0014 = 4, 0x1004 = 0x25, 0x1028 = 1, 0x1030 = 0xa for CABAC or 0xb for CAVLC. It runs |
-| 6 | `VSP_COMPLETE` gives the status: 2 = slice done, 4 = picture done, bit 0 = error of the chip, 0x10 and 0x20 = error in the stream |
-| 7 | 0x1004 = 0x24; errors in 0x100c (mask 0xc0000030); 0x1008 = 0x1ff, 0x1028 = 0 |
-| 8 | 0x1100 = last macroblock: row in bits 0-7, column in bits 8-15 |
-| 9 | after an error 0x1018 = 1; wait for 0x101c bits 1 and 2 to be 0; `VSP_RESET`, `VSP_DISABLE`, `VSP_RELEASE` |
+| 3 | each slice, see below |
+| 4 | after an error 0x1018 = 1; wait for 0x101c bits 1 and 2 to be 0; `VSP_RESET`, `VSP_DISABLE`, `VSP_RELEASE` |
+
+**No reset and no power off between the slices of a picture.** The chip filters the edge between two slices when it comes to the second one, and keeps what it needs for that inside. With a reset in between, the left column of the row above the second slice came out wrong: brightness only, not in every picture, and never at the lowest speed (76.8 MHz). The closed library gets all slices of a picture in one buffer and resets only around that.
+
+## Each slice
+
+| Step | |
+|---|---|
+| 1 | open the bit reader, read the slice header |
+| 2 | write the slice's registers |
+| 3 | 0x1008 = 0xfff, 0x0014 = 4, 0x1004 = 0x25, 0x1028 = 1, 0x1030 = 0xa for CABAC or 0xb for CAVLC. It runs |
+| 4 | `VSP_COMPLETE` gives the status: 2 = slice done, 4 = picture done, bit 0 = error of the chip, 0x10 and 0x20 = error in the stream |
+| 5 | 0x1004 = 0x24; errors in 0x100c (mask 0xc0000030); 0x1008 = 0x1ff, 0x1028 = 0 |
+| 6 | 0x1100 = last macroblock: row in bits 0-7, column in bits 8-15 |
 
 0x1010 = 0x30868 gives CrCb instead of CbCr.
 

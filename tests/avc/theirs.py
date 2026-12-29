@@ -63,6 +63,7 @@ class Closed:
         elif n=='ioctl':
             c=R[1]&0xffff
             if c==0x6d07: uc.mem_write(R[2],struct.pack('<I',s.vsp.complete())); s.vsp.log.append(('done',))
+            elif c==0x6d08: s.vsp.log.append(('reset',))
             elif c==0x6d01: s.freq=s.rd(R[2])
             elif c in(0x6d02,0x6d09): uc.mem_write(R[2],struct.pack('<I',0))
         elif n=='property_get': uc.mem_write(R[1],b'0\0'); r=1

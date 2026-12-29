@@ -37,8 +37,11 @@ Until 2026-12-29 this was missing, and Android did not start the decoder for pla
 | damaged streams and a failing chip, with the address and undefined behavior sanitizers | over 10000 without an error |
 | `damage.py`: lost part of a picture | filled from the one before |
 | Android 9 in the emulator, against the software decoder | a clip of 22 pictures the same, in memory and in a window; also after a jump and with a change of size |
-| the phone, 2026-12-29 | 320x240 and 354x202: all right. 352x288, 640x368 and 1280x720: **wrong pictures, not the same ones each time**. Cause unknown; `sc8830_haltest chip FILE` decodes in several ways to find it |
+| `edges.py`: starts, waits and resets for whole pictures, against the closed library | the same in all pictures, up to 8 slices |
+| the phone, 2026-12-29, before the change below | 320x240 and 354x202: all right. Pictures with several slices (352x288, 640x368, 1280x720): wrong blocks at the left edge just above each further slice, except at the lowest speed |
 
 The registers were compared, not the pictures, as the chip exists only in the phone. That the same registers give the right pictures there is known from the closed library: with our kernel driver it decoded a clip of 90 pictures without a difference.
 
-Until that is solved, Android uses its software decoder. `setprop persist.vendor.media.h264_chip true` turns the chip on.
+The wrong blocks came from a reset of the chip between the slices of a picture, which the closed library never does ([video-codec.md](video-codec.md)). Since then the decoder keeps the chip until the picture is complete. If an app sends the slices of a picture one by one, it lets go of the chip in between and decodes the rest at the lowest speed.
+
+**Not proven on the phone yet.** Until then Android uses its software decoder. `setprop persist.vendor.media.h264_chip true` and a restart turn the chip on; `sc8830_haltest chip FILE` decodes in several ways and compares with the software decoder.

@@ -23,12 +23,14 @@ namespace sprd {
 class VspPort {
   public:
     virtual ~VspPort() {}
-    /* takes the chip for one unit, switches it on and resets it */
+    /* takes the chip, switches it on and resets it */
     virtual bool take(unsigned int level) = 0;
     virtual void give() = 0;
     virtual void reset() = 0;
     virtual uint32_t read(uint32_t reg) = 0;
     virtual void write(uint32_t reg, uint32_t value) = 0;
+    /* returns once the chip can see all that the CPU wrote to memory */
+    virtual void settle() = 0;
     /* waits until the slice is done; the status, or -1 */
     virtual int wait() = 0;
     virtual void sleep(unsigned int us) = 0;
@@ -70,8 +72,28 @@ struct VspResult {
     uint32_t bits;              /* what the chip did not like, for the log */
 };
 
-/* Decodes one slice.  The chip is off again afterwards. */
-VspResult vspDecode(VspPort& port, const VspSlice& slice);
+/*
+ * The chip through all slices of a picture.  It filters the edge between two
+ * slices when it comes to the second one, and has what it needs for that in
+ * itself.  So it must not be reset or switched off before the picture is done.
+ */
+class Vsp {
+  public:
+    explicit Vsp(VspPort* port) : mPort(port) {}
+    ~Vsp() { rest(); }
+
+    /* Takes the chip if need be, and keeps it unless there was an error */
+    VspResult decode(const VspSlice& slice);
+    /* The picture is complete, or others shall have the chip: switches it off */
+    void rest();
+
+  private:
+    bool take(const VspSlice& slice);
+    void finish(bool broken);
+
+    VspPort* mPort;
+    bool mTaken = false;
+};
 
 /* the 308 start values for CABAC, in the chip's order */
 void vspContexts(const SliceHeader& slice, uint8_t values[308]);

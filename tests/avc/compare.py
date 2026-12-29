@@ -15,6 +15,7 @@ class View:
         out=[]; ops=[]
         for a in log:
             if a[0]=='go': out.append(s.snap(a[1],ops)); ops=[]
+            elif a[0]=='reset': pass                     # edges.py looks at these
             elif a[0]=='done': ops.append(a)
             elif isinstance(a[0],int): s.st[a[0]]=a[1]; ops.append(a)
             else: ops.append(a)

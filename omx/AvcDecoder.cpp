@@ -271,7 +271,12 @@ void AvcDecoder::sendEnd() {
 
 void AvcDecoder::onQueueFilled(OMX_U32) {
     if (mFailed || mOutputPortSettingsChange != NONE) return;
+    work();
+    /* nobody knows when it goes on */
+    mDecoder->rest();
+}
 
+void AvcDecoder::work() {
     List<BufferInfo*>& queue = getPortQueue(kInputPortIndex);
 
     while (!mFailed) {

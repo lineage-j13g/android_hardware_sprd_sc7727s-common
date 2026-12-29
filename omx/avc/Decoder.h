@@ -66,6 +66,9 @@ class Decoder {
     bool next(Shown* shown);
     /* the end of the stream: gives out all that is left */
     void drain();
+    /* Nothing follows for the moment: lets others have the chip.  Not needed
+     * when the last picture was complete. */
+    void rest() { mVsp.rest(); }
     /* before a jump in the stream: forgets all pictures, but not the headers */
     void forget();
 
@@ -114,11 +117,11 @@ class Decoder {
     void clean();
     void hideDamage();
 
-    VspPort* mPort;
+    Vsp mVsp;
     Allocator* mAllocator;
     uint32_t mMaxMbs;
     std::unique_ptr<Memory> mTables, mStream;
-    size_t mStreamSize = 0;
+    size_t mStreamSize = 0, mStreamUsed = 0;
 
     Headers mHeaders;
     std::shared_ptr<const Sps> mSps;

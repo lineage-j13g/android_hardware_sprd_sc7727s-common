@@ -48,6 +48,7 @@ class AvcDecoder : public SoftVideoDecoderOMXComponent, private sprd::Allocator 
     std::unique_ptr<sprd::Memory> allocate(size_t size, bool cached) override;
     void startOver() override;
 
+    void work();
     void decodeUnit(const uint8_t* data, size_t size, OMX_TICKS time);
     bool sendPictures();
     bool copyToMemory(OMX_BUFFERHEADERTYPE* header);

@@ -51,11 +51,8 @@ bool VspDevice::take(unsigned int level) {
         return false;
     }
     if (!ioctl(mFd, VSP_CONFIG_FREQ, &level) && !ioctl(mFd, VSP_ENABLE, 0) &&
-        !ioctl(mFd, VSP_RESET, 0)) {
-        /* the unit in memory has to be there before the chip looks for it */
-        __sync_synchronize();
+        !ioctl(mFd, VSP_RESET, 0))
         return true;
-    }
     ALOGE("the codec does not start: %s", strerror(errno));
     give();
     return false;
@@ -68,6 +65,14 @@ void VspDevice::give() {
 
 void VspDevice::reset() {
     ioctl(mFd, VSP_RESET, 0);
+}
+
+void VspDevice::settle() {
+#ifdef __arm__
+    __asm__ volatile("dsb" : : : "memory");
+#else
+    __sync_synchronize();
+#endif
 }
 
 int VspDevice::wait() {

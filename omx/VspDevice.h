@@ -23,6 +23,7 @@ class VspDevice : public sprd::VspPort {
     void reset() override;
     uint32_t read(uint32_t reg) override { return mRegisters[reg / 4]; }
     void write(uint32_t reg, uint32_t value) override { mRegisters[reg / 4] = value; }
+    void settle() override;
     int wait() override;
     void sleep(unsigned int us) override;
 

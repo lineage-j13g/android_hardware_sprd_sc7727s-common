@@ -32,6 +32,7 @@ struct ShimPort : VspPort {
     void reset() override { c.reset(); }
     uint32_t read(uint32_t reg) override { return c.read(reg); }
     void write(uint32_t reg, uint32_t value) override { c.write(reg, value); }
+    void settle() override {}
     int wait() override { return c.wait(); }
     void sleep(unsigned int) override {}
 };
@@ -83,6 +84,7 @@ int shimDecode(Shim* s, const uint8_t* unit, size_t size, uint64_t time) {
     return result;
 }
 void shimDrain(Shim* s) { s->decoder.drain(); }
+void shimRest(Shim* s) { s->decoder.rest(); }
 void shimForget(Shim* s) { s->decoder.forget(); }
 uint32_t shimAllocated(Shim* s) { return s->allocated; }
 int shimNext(Shim* s, ShimPicture* p) {
