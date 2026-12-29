@@ -11,7 +11,10 @@
  *   haltest images           gives the GPU a buffer of each format
  *   haltest gpumemory        takes 48 MB for the GPU while files fill the rest
  *   haltest sound [out]      a tone of 440 Hz, 2 seconds
- *   haltest record           2 seconds from the microphone, prints the level
+ *   haltest record [RATE [CHANNELS [FILE]]]
+ *                            3 seconds from the microphone, prints the level
+ *   haltest clicks           short sounds with breaks of up to 5 seconds
+ *   haltest yuv              the GPU reads YUV buffers; the emulator cannot
  *   haltest sensors          both sensors for 3 seconds
  *   haltest light            brightness up and down
  *   haltest vibrator         300 ms
@@ -35,12 +38,15 @@
 #include <string.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <vector>
 
 #define EGL_EGLEXT_PROTOTYPES
+#define GL_GLEXT_PROTOTYPES
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
 #include <GLES2/gl2.h>
+#include <GLES2/gl2ext.h>
 #include <android/hardware/light/2.0/ILight.h>
 #include <android/hardware/sensors/1.0/ISensors.h>
 #include <android/hardware/vibrator/1.0/IVibrator.h>
@@ -53,6 +59,8 @@
 #include <binder/IPermissionController.h>
 #include <binder/IProcessInfoService.h>
 #include <binder/IServiceManager.h>
+#include <binder/MemoryBase.h>
+#include <binder/MemoryHeapBase.h>
 #include <binder/ProcessState.h>
 #include <gui/ISurfaceComposer.h>
 #include <gui/Surface.h>
@@ -272,18 +280,170 @@ int testSound(int device) {
     return result("play a tone", done == size);
 }
 
-int testRecord() {
-    std::vector<int16_t> samples(kRate * 2);
-    sp<AudioRecord> record = new AudioRecord(AUDIO_SOURCE_MIC, kRate, AUDIO_FORMAT_PCM_16_BIT,
-                                             AUDIO_CHANNEL_IN_MONO, String16("haltest"));
+int testRecord(uint32_t rate, int channels, const char* file) {
+    const uint32_t seconds = 3;
+    std::vector<int16_t> samples(rate * channels * seconds);
+    sp<AudioRecord> record = new AudioRecord(
+            AUDIO_SOURCE_MIC, rate, AUDIO_FORMAT_PCM_16_BIT,
+            audio_channel_in_mask_from_count(channels), String16("haltest"));
     if (record->initCheck() != OK || record->start() != OK) return result("open an input", false);
     ssize_t size = samples.size() * sizeof(samples[0]);
     ssize_t done = record->read(samples.data(), size);
     record->stop();
-    double sum = 0;
-    for (int16_t s : samples) sum += (double)s * s;
-    printf("level %.0f of 32767\n", sqrt(sum / samples.size()));
+    double sum = 0, mean = 0;
+    int peak = 0;
+    /* the first half second holds the click of switching it on */
+    const size_t skip = samples.size() / 6;
+    for (size_t i = skip; i < samples.size(); i++) {
+        sum += (double)samples[i] * samples[i];
+        mean += samples[i];
+        peak = std::max(peak, abs(samples[i]));
+    }
+    printf("%u Hz, %d channels: level %.0f, peak %d of 32767, offset %.0f\n", rate, channels,
+           sqrt(sum / (samples.size() - skip)), peak, mean / (samples.size() - skip));
+    if (file) {
+        FILE* f = fopen(file, "wb");
+        if (f) {
+            fwrite(samples.data(), 1, size, f);
+            fclose(f);
+        }
+    }
     return result("record", done == size);
+}
+
+/* short sounds as from the keyboard, with longer and longer breaks */
+int testClicks() {
+    std::vector<int16_t> click(kRate / 50);         /* 20 ms */
+    for (size_t i = 0; i < click.size(); i++)
+        click[i] = (int16_t)(12000 * sin(2 * M_PI * 1000 * i / kRate));
+    sp<MemoryHeapBase> heap = new MemoryHeapBase(click.size() * 2);
+    sp<IMemory> memory = new MemoryBase(heap, 0, click.size() * 2);
+    memcpy(memory->pointer(), click.data(), click.size() * 2);
+    AudioSystem::initStreamVolume(AUDIO_STREAM_MUSIC, 0, 15);
+    AudioSystem::setStreamVolumeIndex(AUDIO_STREAM_MUSIC, 15, AUDIO_DEVICE_OUT_DEFAULT);
+    for (int wait : {0, 100, 200, 500, 1000, 2000, 4000, 5000, 100, 100, 100}) {
+        usleep(wait * 1000);
+        sp<AudioTrack> track = new AudioTrack(AUDIO_STREAM_MUSIC, kRate, AUDIO_FORMAT_PCM_16_BIT,
+                                              AUDIO_CHANNEL_OUT_MONO, memory);
+        if (track->initCheck() != OK) return result("open an output", false);
+        track->start();
+        usleep(300000);
+        track->stop();
+    }
+    return result("clicks", true);
+}
+
+/* What the GPU sees in a YUV buffer that the CPU has written */
+int testYuv() {
+    static const struct {
+        const char* name;
+        int format, width, height;
+    } kBuffers[] = {
+            {"YV12", HAL_PIXEL_FORMAT_YV12, 640, 360},
+            {"YV12", HAL_PIXEL_FORMAT_YV12, 480, 270},
+            {"YV12", HAL_PIXEL_FORMAT_YV12, 1280, 720},
+            {"NV12", HAL_PIXEL_FORMAT_YCbCr_420_888, 640, 360},
+            {"NV12", HAL_PIXEL_FORMAT_YCbCr_420_888, 1280, 720},
+    };
+    static const char kVertex[] =
+            "attribute vec2 p; varying vec2 t;\n"
+            "void main() { t = p * 0.5 + 0.5; gl_Position = vec4(p, 0.0, 1.0); }\n";
+    static const char kFragment[] =
+            "#extension GL_OES_EGL_image_external : require\n"
+            "precision mediump float; uniform samplerExternalOES s; varying vec2 t;\n"
+            "void main() { gl_FragColor = texture2D(s, t); }\n";
+    /* Y, Cb, Cr of the left and the right half, and their red, green, blue */
+    static const uint8_t kYuv[2][3] = {{81, 90, 240}, {41, 240, 110}};
+    static const int kRgb[2][3] = {{255, 0, 0}, {0, 0, 255}};
+    static const GLfloat kCorners[] = {-1, -1, 1, -1, -1, 1, 1, 1};
+    const EGLint wanted[] = {EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_RENDERABLE_TYPE,
+                             EGL_OPENGL_ES2_BIT, EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8,
+                             EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 8, EGL_NONE};
+    const EGLint size[] = {EGL_WIDTH, 64, EGL_HEIGHT, 64, EGL_NONE};
+    const EGLint version[] = {EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE};
+    EGLDisplay display = eglGetDisplay(EGL_DEFAULT_DISPLAY);
+    EGLConfig config;
+    EGLint count = 0;
+    int bad = 0;
+
+    if (!eglInitialize(display, nullptr, nullptr) ||
+        !eglChooseConfig(display, wanted, &config, 1, &count) || !count)
+        return result("start EGL", false);
+    EGLSurface surface = eglCreatePbufferSurface(display, config, size);
+    EGLContext context = eglCreateContext(display, config, EGL_NO_CONTEXT, version);
+    if (!eglMakeCurrent(display, surface, surface, context)) return result("start EGL", false);
+
+    GLuint program = glCreateProgram();
+    for (GLenum type : {GL_VERTEX_SHADER, GL_FRAGMENT_SHADER}) {
+        GLuint shader = glCreateShader(type);
+        const char* text = type == GL_VERTEX_SHADER ? kVertex : kFragment;
+        glShaderSource(shader, 1, &text, nullptr);
+        glCompileShader(shader);
+        glAttachShader(program, shader);
+    }
+    glBindAttribLocation(program, 0, "p");
+    glLinkProgram(program);
+    GLint linked = 0;
+    glGetProgramiv(program, GL_LINK_STATUS, &linked);
+    if (!linked) return result("compile the shader", false);
+    glUseProgram(program);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, kCorners);
+    glViewport(0, 0, 64, 64);
+
+    for (const auto& b : kBuffers) {
+        sp<GraphicBuffer> buffer = new GraphicBuffer(
+                b.width, b.height, b.format, 1,
+                GRALLOC_USAGE_HW_TEXTURE | GRALLOC_USAGE_SW_WRITE_RARELY);
+        android_ycbcr planes = {};
+        /* once before the GPU knows the buffer, and once after */
+        for (int round = 0; round < 2; round++) {
+            const int swap = round;
+            if (buffer->initCheck() != OK ||
+                buffer->lockYCbCr(GRALLOC_USAGE_SW_WRITE_RARELY, &planes) != OK) {
+                bad += result("write a buffer", false);
+                break;
+            }
+            for (int y = 0; y < b.height; y++)
+                for (int x = 0; x < b.width; x++) {
+                    const uint8_t* c = kYuv[(x >= b.width / 2) ^ swap];
+                    static_cast<uint8_t*>(planes.y)[y * planes.ystride + x] = c[0];
+                    if ((x | y) & 1) continue;
+                    const size_t at = y / 2 * planes.cstride + x / 2 * planes.chroma_step;
+                    static_cast<uint8_t*>(planes.cb)[at] = c[1];
+                    static_cast<uint8_t*>(planes.cr)[at] = c[2];
+                }
+            buffer->unlock();
+
+            const EGLint keep[] = {EGL_IMAGE_PRESERVED_KHR, EGL_TRUE, EGL_NONE};
+            EGLImageKHR image = eglCreateImageKHR(display, EGL_NO_CONTEXT,
+                                                  EGL_NATIVE_BUFFER_ANDROID,
+                                                  (EGLClientBuffer)buffer->getNativeBuffer(), keep);
+            GLuint texture;
+            uint8_t seen[2][4] = {};
+            glGenTextures(1, &texture);
+            glBindTexture(GL_TEXTURE_EXTERNAL_OES, texture);
+            glEGLImageTargetTexture2DOES(GL_TEXTURE_EXTERNAL_OES, image);
+            glClearColor(0.5, 0.5, 0.5, 1);
+            glClear(GL_COLOR_BUFFER_BIT);
+            glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+            glReadPixels(16, 32, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, seen[0]);
+            glReadPixels(48, 32, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, seen[1]);
+            bool good = image != EGL_NO_IMAGE_KHR && glGetError() == GL_NO_ERROR;
+            for (int half = 0; half < 2; half++)
+                for (int i = 0; i < 3; i++)
+                    good &= abs(seen[half][i] - kRgb[half ^ swap][i]) < 40;
+            printf("%s %s %dx%d, writing %d: %d,%d,%d and %d,%d,%d%s\n", good ? "PASS" : "FAIL",
+                   b.name, b.width, b.height, round + 1, seen[0][0], seen[0][1], seen[0][2],
+                   seen[1][0], seen[1][1], seen[1][2],
+                   image == EGL_NO_IMAGE_KHR ? ", the GPU does not take it" : "");
+            bad += !good;
+            glDeleteTextures(1, &texture);
+            if (image != EGL_NO_IMAGE_KHR) eglDestroyImageKHR(display, image);
+        }
+    }
+    eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+    return bad;
 }
 
 /* ---- the small ones ---- */
@@ -506,7 +666,11 @@ int main(int argc, char** argv) {
     if (what == "images") return testImages();
     if (what == "gpumemory") return testGpuMemory();
     if (what == "sound") return testSound(argc > 2 ? strtol(argv[2], nullptr, 0) : 0);
-    if (what == "record") return testRecord();
+    if (what == "record")
+        return testRecord(argc > 2 ? atoi(argv[2]) : kRate, argc > 3 ? atoi(argv[3]) : 1,
+                          argc > 4 ? argv[4] : nullptr);
+    if (what == "clicks") return testClicks();
+    if (what == "yuv") return testYuv();
     if (what == "sensors") return testSensors();
     if (what == "light") return testLight();
     if (what == "vibrator") return testVibrator();

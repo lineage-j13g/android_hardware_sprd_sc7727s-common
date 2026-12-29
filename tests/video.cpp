@@ -9,10 +9,13 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <vector>
 
+#include <gui/BufferQueue.h>
+#include <gui/CpuConsumer.h>
 #include <gui/Surface.h>
 #include <media/ICrypto.h>
 #include <media/MediaCodecBuffer.h>
@@ -98,9 +101,47 @@ uint32_t checksum(const sp<MediaCodecBuffer>& buffer, Decoded* out) {
     return sum;
 }
 
+/* what Android's players do: the pictures go to a window */
+class Window {
+  public:
+    Window() {
+        sp<IGraphicBufferProducer> producer;
+        sp<IGraphicBufferConsumer> consumer;
+        BufferQueue::createBufferQueue(&producer, &consumer);
+        mConsumer = new CpuConsumer(consumer, 1);
+        surface = new Surface(producer);
+    }
+
+    /* the next picture's checksum, or 0 */
+    uint32_t next(Decoded* out) {
+        CpuConsumer::LockedBuffer b;
+        if (mConsumer->lockNextBuffer(&b) != OK) return 0;
+        const int32_t left = b.crop.isValid() ? b.crop.left : 0, top = b.crop.isValid() ? b.crop.top : 0;
+        out->width = b.crop.isValid() ? b.crop.getWidth() : b.width;
+        out->height = b.crop.isValid() ? b.crop.getHeight() : b.height;
+        uint32_t sum = 2166136261u;
+        for (int y = 0; y < out->height; y++)
+            sum = add(sum, b.data + (top + y) * b.stride + left, out->width);
+        for (const uint8_t* plane : {b.dataCb, b.dataCr})
+            for (int y = 0; y < out->height / 2; y++)
+                for (int x = 0; x < out->width / 2; x++)
+                    sum = add(sum, plane + (top / 2 + y) * b.chromaStride +
+                                       (left / 2 + x) * b.chromaStep, 1);
+        format = b.format;
+        mConsumer->unlockBuffer(b);
+        return sum ? sum : 1;
+    }
+
+    sp<Surface> surface;
+    int format = 0;
+
+  private:
+    sp<CpuConsumer> mConsumer;
+};
+
 /* "jump": starts over in the middle, as after a touch on the seek bar */
 bool decode(const char* name, const std::vector<uint8_t>& data, const std::vector<Part>& parts,
-            bool jump, Decoded* out) {
+            bool jump, Decoded* out, Window* window = nullptr) {
     sp<ALooper> looper = new ALooper;
     looper->start();
     sp<MediaCodec> codec = MediaCodec::CreateByComponentName(looper, name);
@@ -112,7 +153,14 @@ bool decode(const char* name, const std::vector<uint8_t>& data, const std::vecto
     format->setString("mime", "video/avc");
     format->setInt32("width", 320);
     format->setInt32("height", 240);
-    if (codec->configure(format, nullptr, nullptr, 0) != OK || codec->start() != OK) return false;
+    status_t started = codec->configure(format, window ? window->surface : nullptr, nullptr, 0);
+    if (started == OK) started = codec->start();
+    if (started != OK) {
+        printf("%s does not start%s: %d\n", name, window ? " with a window" : "", started);
+        codec->release();
+        looper->stop();
+        return false;
+    }
 
     size_t in = 0;
     bool ended = false, ok = true;
@@ -151,6 +199,14 @@ bool decode(const char* name, const std::vector<uint8_t>& data, const std::vecto
         status_t err = codec->dequeueOutputBuffer(&index, &offset, &size, &time, &flags, 5000);
         if (err == OK) {
             quiet = 0;
+            if (size && window) {
+                codec->renderOutputBufferAndRelease(index);
+                uint32_t sum = 0;
+                for (int i = 0; i < 200 && !(sum = window->next(out)); i++) usleep(5000);
+                out->sums.push_back(sum);
+                if (flags & MediaCodec::BUFFER_FLAG_EOS) break;
+                continue;
+            }
             if (size) {
                 sp<MediaCodecBuffer> buffer;
                 codec->getOutputBuffer(index, &buffer);
@@ -203,6 +259,15 @@ int testVideo(const char* file) {
            ok && jumped ? "PASS" : "FAIL", name, chip.width, chip.height, same,
            software.sums.size(), chip.sums.size(), chip.ms, software.ms,
            jumped ? "the same" : "DIFFERENT");
+    for (const char* decoder : {"OMX.sprd.h264.decoder", "OMX.google.h264.decoder"}) {
+        Window window;
+        Decoded shown;
+        const bool fine = decode(decoder, data, parts, false, &shown, &window) &&
+                          shown.sums == software.sums;
+        printf("%s %s in a window: %zu pictures, format %#x, %s\n", fine ? "PASS" : "FAIL", decoder,
+               shown.sums.size(), window.format, fine ? "the same" : "DIFFERENT");
+        ok &= fine;
+    }
     if (first != SIZE_MAX) printf("     the first difference is in picture %zu\n", first);
     return !(ok && jumped);
 }

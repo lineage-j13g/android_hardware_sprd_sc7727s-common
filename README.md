@@ -4,7 +4,9 @@ Android 9 (LineageOS 16.0) support for phones with the Spreadtrum SC7727S that r
 
 **Status: starts on the phone.** The first build reached the setup wizard on a SM-J100H, with picture and sound. What failed there (crashing apps, Wi-Fi, storage) is fixed since, but not tried on the phone again.
 
-The native half of Android 9 (everything but Java) also runs in an emulator of the phone. Tried only there so far: headset with microphone and buttons, both cameras (preview, photo, zoom, video, autofocus, light), hotspot, the GPS software up to its first words to the receiver, and the open H.264 decoder with a clip that the emulator's simple codec can do.
+Seen working on the phone with complete Android 9 (2026-12-29): Wi-Fi, Bluetooth, both kinds of storage, photos, video recording, flashlight, sensors, Home key. Not yet, or not known: the open H.264 decoder, a louder microphone, GPS, the headset socket, hotspot.
+
+The native half of Android 9 (everything but Java) also runs in an emulator of the phone, where the rest was tried.
 
 | Folder | Content |
 |---|---|
@@ -15,7 +17,7 @@ The native half of Android 9 (everything but Java) also runs in an emulator of t
 | `mesa3d/` | Mesa 21.1.8 with Lima, a repository of its own (`android_external_mesa3d`) |
 | `libdrm/`, `drm_hwcomposer/` | newer than Android 9's own, see their `SOURCE` files |
 | `gralloc/` | `gralloc.sc8830`: buffers from ION, contiguous where the screen or the codec needs it |
-| `audio/` | `audio.primary.sc8830` for the ALSA card |
+| `audio/` | `audio.primary.sc8830` for the ALSA card; `persist.vendor.audio.mic_gain` says how much louder it makes the microphone, in dB (18) |
 | `camera/` | `camera.sc8830`: camera HAL 3 on V4L2; the CPU converts, scales and makes the JPEGs. Autofocus is the sensor's own, the lamp the LED `torch`. `sensors/`: what the camera sensors are set up with, as text and C |
 | `gps/` | `hal/`: `gps.sc8830`, talks to Broadcom's closed daemon `gpsd`; `agps/`: lets `gpsd` talk to a modem; `compat/`: what `gpsd` misses in Android 9 |
 | `lights/` | backlight |
