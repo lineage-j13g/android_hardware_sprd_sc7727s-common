@@ -515,10 +515,18 @@ bool inConfigFits(const audio_config* config) {
                    std::end(kInRates);
 }
 
+/*
+ * Also for rates that the card does not have: Android records at another one
+ * and converts.  It asks for 44100 Hz when all else fails, and does not expect
+ * to be turned down there: apps crash in AudioRecord.getMinBufferSize().
+ */
 size_t inputBufferSize(const audio_hw_device*, const audio_config* config) {
-    if (!inConfigFits(config)) return 0;
-    return inPeriod(config->sample_rate) *
-           audio_channel_count_from_in_mask(config->channel_mask) * sizeof(int16_t);
+    const unsigned int channels = audio_channel_count_from_in_mask(config->channel_mask);
+
+    if (config->format != AUDIO_FORMAT_PCM_16_BIT || !channels || config->sample_rate < 4000 ||
+        config->sample_rate > 192000)
+        return 0;
+    return inPeriod(config->sample_rate) * channels * sizeof(int16_t);
 }
 
 int openIn(audio_hw_device* base, audio_io_handle_t, audio_devices_t devices, audio_config* config,
