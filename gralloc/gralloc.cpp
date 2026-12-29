@@ -62,6 +62,8 @@ constexpr int kSwWrite = GRALLOC_USAGE_SW_WRITE_MASK;
 /* The Mali-400 works in blocks of 16 pixels and wants planes at 64 bytes */
 constexpr uint32_t kBlock = 16;
 constexpr uint32_t kYuvStride = 64;
+/* YV12's planes for the colors are half as wide, and both have to start there */
+constexpr uint32_t kYv12Stride = 128;
 
 /* struct ion_heap_data of kernels since 4.12; libion's headers are older */
 struct HeapData {
@@ -111,7 +113,7 @@ int getLayout(uint32_t width, uint32_t height, int format, Layout* out) {
         case HAL_PIXEL_FORMAT_YCrCb_420_SP:
         case HAL_PIXEL_FORMAT_YCbCr_420_888:
             out->bpp = 1;
-            out->stride = align(width, kYuvStride);
+            out->stride = align(width, format == HAL_PIXEL_FORMAT_YV12 ? kYv12Stride : kYuvStride);
             out->size = out->stride * (size_t)align(height, kBlock) * 3 / 2;
             return 0;
         case HAL_PIXEL_FORMAT_BLOB:
@@ -162,8 +164,13 @@ int deviceAlloc(alloc_device_t* dev, int width, int height, int format, int usag
         return err;
     }
 
-    /* Reading uncached memory is very slow, writing it is not */
-    unsigned int flags = (usage & kSwRead) == GRALLOC_USAGE_SW_READ_OFTEN ? ION_FLAG_CACHED : 0;
+    /*
+     * Always cached, and lock() and unlock() keep it in order.  ION clears new
+     * memory through the cache and does not write it back.  An uncached mapping
+     * goes past that, and later the zeros would land on top of the picture: in
+     * YUV, that is dark green.
+     */
+    const unsigned int flags = ION_FLAG_CACHED;
     size_t size = align(layout.size, 4096);
     /* The video codec also needs contiguous memory; it only does YUV */
     bool shown = (usage & (GRALLOC_USAGE_HW_FB | GRALLOC_USAGE_HW_COMPOSER)) || isYuv(format);
@@ -303,7 +310,8 @@ int sync(int fd, int usage, uint64_t when) {
 
     arg.flags = when;
     if (usage & kSwRead) arg.flags |= DMA_BUF_SYNC_READ;
-    if (usage & kSwWrite) arg.flags |= DMA_BUF_SYNC_WRITE;
+    /* who writes a part of a cache line needs the rest of it as well */
+    if (usage & kSwWrite) arg.flags |= DMA_BUF_SYNC_RW;
     do {
         err = ioctl(fd, DMA_BUF_IOCTL_SYNC, &arg);
     } while (err && (errno == EINTR || errno == EAGAIN));
