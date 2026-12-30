@@ -79,8 +79,8 @@ AvcEncoder::AvcEncoder(const char* name, const OMX_CALLBACKTYPE* callbacks, OMX_
       mPool(std::make_shared<DmaPool>()) {
     initPorts(4, 4, 1, MEDIA_MIMETYPE_VIDEO_AVC);
     makeRoom();
-    /* not proven on the phone yet */
-    if (!property_get_bool("persist.vendor.media.h264_chip_enc", false)) return;
+    /* false leaves the work to the software encoder */
+    if (!property_get_bool("persist.vendor.media.h264_chip_enc", true)) return;
     if (!mDevice.ready() || !mPool->ready()) {
         ALOGE("no codec or no memory for it");
         return;

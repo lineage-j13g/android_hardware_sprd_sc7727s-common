@@ -11,6 +11,8 @@ The rules are in `rootdir/init.sc8830.usb.rc`. Android's Java part sets `sys.usb
 
 The stock rules (`init.usb.configfs.rc`) want a function `mtp.gs0`, which only Google's old kernels have. So ours are for `sys.usb.configfs` = 2.
 
+`sys.usb.ffs.aio_compat` makes adbd and MtpServer send one blocking transfer after the other instead of queueing several. It is slower, but it is the way TWRP works on this phone, where the connection has always been reliable; with the queued way the computer reset the phone again and again on 2026-12-30. The kernel's USB settings changed at the same time, so it is not known yet which of the two was needed.
+
 ## What Windows needs
 
 Windows asks each new device for the string 0xEE and then for a "compatible ID" of each function. It takes its MTP driver only by that ID, and its RNDIS driver by the ID or by the class e0/01/03. Until 2026-12-29 the phone did not answer this question. `os_desc/` in configfs switches the answer on; the IDs of MTP and PTP come from MtpServer, the one of tethering is in the rules.

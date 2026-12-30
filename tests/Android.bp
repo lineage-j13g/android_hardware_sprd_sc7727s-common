@@ -11,6 +11,7 @@ cc_binary {
         "chip.cpp",
         "gps.cpp",
         "haltest.cpp",
+        "planes.cpp",
         "usb.cpp",
         "video.cpp",
     ],

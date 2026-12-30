@@ -55,6 +55,9 @@ on boot
     # after the 0 in init.usb.rc, before anything acts on sys.usb.config
     setprop sys.usb.configfs 2
     setprop sys.usb.controller "20200000.usb"
+    # adbd and MTP: one blocking transfer after the other instead of several
+    # queued ones.  TWRP does the same and has never lost its connection.
+    setprop sys.usb.ffs.aio_compat true
 
 on property:sys.usb.config=none && property:sys.usb.configfs=2
     write /config/usb_gadget/g1/UDC none

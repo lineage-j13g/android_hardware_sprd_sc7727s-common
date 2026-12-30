@@ -83,8 +83,8 @@ AvcDecoder::AvcDecoder(const char* name, const OMX_CALLBACKTYPE* callbacks, OMX_
                                    callbacks, appData, component),
       mPool(std::make_shared<DmaPool>()) {
     initPorts(4, kInputSize, 4, MEDIA_MIMETYPE_VIDEO_AVC);
-    /* on the phone, some pictures larger than 320x240 are still wrong */
-    if (!property_get_bool("persist.vendor.media.h264_chip", false)) return;
+    /* false leaves the work to the software decoder */
+    if (!property_get_bool("persist.vendor.media.h264_chip", true)) return;
     if (!mDevice.ready() || !mPool->ready()) {
         ALOGE("no codec or no contiguous memory");
         return;

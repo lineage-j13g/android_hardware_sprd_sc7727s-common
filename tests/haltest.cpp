@@ -85,8 +85,9 @@
 
 #include "camera.h"
 #include "gps.h"
-#include "video.h"
+#include "planes.h"
 #include "usb.h"
+#include "video.h"
 
 using namespace android;
 using hardware::hidl_vec;
@@ -875,6 +876,7 @@ int main(int argc, char** argv) {
                           argc > 4 ? argv[4] : nullptr);
     if (what == "clicks") return argc > 2 ? testClicksHeard(argv[2]) : testClicks();
     if (what == "yuv") return testYuv();
+    if (what == "planes") return testPlanes();
     if (what == "sensors") return testSensors();
     if (what == "light") return testLight();
     if (what == "vibrator") return testVibrator();

@@ -60,8 +60,8 @@ Our own, not the closed library's, whose calculation is long and undocumented. E
 | `rate.py`: rate control with made-up pictures | 96 to 102 % of the bitrate in 9 cases, never above it when nothing moves; at QP 40 it can no longer keep a bitrate that is much too low |
 | `encfail.py`: a chip that fails in one of five pictures, odd sizes, headers read by ffmpeg | a key picture after each failure, sizes refused as they should be, headers right |
 | Android 9 in the emulator, `sc8830_haltest encode`: planes, NV12 and a window, 320x240, 354x202, 640x368 | 45 of 45 pictures exactly as they went in (for 640x368 checked with ffmpeg; Android's software decoder gets such oversized pictures slightly wrong) |
-| the phone | **not tried yet** |
+| the phone, 2026-12-30, up to 1280x720 | all right, 46 to 50 dB |
 
 The emulator's codec does not compress: it sends macroblocks as samples or skips them. So its pictures must come back exactly, and its sizes say nothing.
 
-Until the phone has shown that it works, Android uses its software encoder. `setprop persist.vendor.media.h264_chip_enc true` and a restart turn the chip on. `sc8830_haltest encode` encodes a scene with both and compares quality and size.
+**On by default.** `setprop persist.vendor.media.h264_chip_enc false` and a restart go back to the software encoder. `sc8830_haltest encode` encodes a scene with both and compares quality and size.
